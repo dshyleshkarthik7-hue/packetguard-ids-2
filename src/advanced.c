@@ -436,8 +436,8 @@ static IpFragEntry *ipfrag_get(uint8_t family, const uint8_t src[16], const uint
     IpFragEntry *e = free_slot ? free_slot : oldest;
     if (!e) return NULL;
     if (e->used) {
-        if (now - e->last > 30) ipfrag_timeouts++;
-        else ipfrag_evictions++;
+        if (now - e->last > 30) __atomic_add_fetch(&ipfrag_timeouts, 1, __ATOMIC_RELAXED);
+        else __atomic_add_fetch(&ipfrag_evictions, 1, __ATOMIC_RELAXED);
     }
     memset(e, 0, sizeof *e);
     e->used = 1; e->family = family; e->id = id; e->proto = proto; e->last = now;
@@ -456,7 +456,7 @@ static int ipfrag_add(IpFragEntry *e, uint32_t offset, const uint8_t *data, size
     for (uint32_t i = offset; i < end; i++) {
         uint8_t mask = (uint8_t)(1u << (i & 7u));
         if (e->present[i >> 3] & mask) {
-            ipfrag_overlaps++;
+            __atomic_add_fetch(&ipfrag_overlaps, 1, __ATOMIC_RELAXED);
             return 0;
         }
     }
@@ -488,7 +488,7 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
         uint32_t off = (uint32_t)(ff & 0x1fffu) * 8u;
         int more = (ff & 0x2000u) != 0;
         if (!off && !more) return 1;
-        if ((ff & 0x8000u) || ((ff & 0x4000u) && (off || more))) { ipfrag_drops++; return 0; }
+        if ((ff & 0x8000u) || ((ff & 0x4000u) && (off || more))) { __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
         size_t n = total - ihl;
         if (!n || (more && (n & 7u)) || off > 65535u - ihl || n > 65535u - ihl - off) {
             ipfrag_drops++; return 0;
@@ -514,7 +514,7 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
         h[6] &= 0x40u; h[7] = 0; h[10] = h[11] = 0;
         uint16_t sum = ip_checksum(h, (size_t)(h[0] & 15u) * 4u);
         h[10] = (uint8_t)(sum >> 8); h[11] = (uint8_t)sum;
-        *outlen = total_out; memset(e, 0, sizeof *e); ipfrag_completed++; return 2;
+        *outlen = total_out; memset(e, 0, sizeof *e); __atomic_add_fetch(&ipfrag_completed, 1, __ATOMIC_RELAXED); return 2;
     }
     if (et == 0x86dd) {
         if (caplen < l3 + 40 || (frame[l3] >> 4) != 6) return 1;
@@ -573,11 +573,11 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
 }
 void arids_ip_reasm_stats(uint64_t *completed, uint64_t *drops, uint64_t *evictions,
                           uint64_t *timeouts, uint64_t *overlaps) {
-    if (completed) *completed = ipfrag_completed;
-    if (drops) *drops = ipfrag_drops;
-    if (evictions) *evictions = ipfrag_evictions;
-    if (timeouts) *timeouts = ipfrag_timeouts;
-    if (overlaps) *overlaps = ipfrag_overlaps;
+    if (completed) *completed = __atomic_load_n(&ipfrag_completed, __ATOMIC_RELAXED);
+    if (drops) *drops = __atomic_load_n(&ipfrag_drops, __ATOMIC_RELAXED);
+    if (evictions) *evictions = __atomic_load_n(&ipfrag_evictions, __ATOMIC_RELAXED);
+    if (timeouts) *timeouts = __atomic_load_n(&ipfrag_timeouts, __ATOMIC_RELAXED);
+    if (overlaps) *overlaps = __atomic_load_n(&ipfrag_overlaps, __ATOMIC_RELAXED);
 }
 
 
@@ -734,7 +734,7 @@ typedef struct {
     time_t last;
     uint8_t data[ARIDS_REASM_MAX];
     size_t len;
-    PendingSeg pending[4];
+    PendingSeg pending[16];
 } Reasm;
 static Reasm rs[ARIDS_REASM_SLOTS];
 static pthread_mutex_t rmu = PTHREAD_MUTEX_INITIALIZER;
@@ -867,7 +867,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
             pthread_mutex_unlock(&rmu);
             return 0;
         }
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 16; k++) {
             PendingSeg *q = &r->pending[k];
             if (q->used && q->seq == data_seq) {
                 if (q->len != len || memcmp(q->data, data, len)) {
@@ -909,7 +909,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
         return 0;
     }
     r->next += (uint32_t)len;
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < 16; pass++) {
         int found = 0;
         for (int k = 0; k < 4; k++)
             if (r->pending[k].used && r->pending[k].seq == r->next) {
