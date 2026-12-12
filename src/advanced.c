@@ -736,7 +736,7 @@ typedef struct {
     time_t last;
     uint8_t data[ARIDS_REASM_MAX];
     size_t len;
-    PendingSeg pending[16];
+    PendingSeg pending[4];
 } Reasm;
 static Reasm rs[ARIDS_REASM_SLOTS];
 static pthread_mutex_t rmu = PTHREAD_MUTEX_INITIALIZER;
@@ -871,7 +871,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
             pthread_mutex_unlock(&rmu);
             return 0;
         }
-        for (int k = 0; k < 16; k++) {
+        for (int k = 0; k < 4; k++) {
             PendingSeg *q = &r->pending[k];
             if (q->used && q->seq == data_seq) {
                 if (q->len != len || memcmp(q->data, data, len)) {
@@ -892,7 +892,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
                 }
             }
         }
-        for (int k = 0; k < 16; k++)
+        for (int k = 0; k < 4; k++)
             if (!r->pending[k].used) {
                 PendingSeg *q = &r->pending[k];
                 q->used = 1;
@@ -913,9 +913,9 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
         return 0;
     }
     r->next += (uint32_t)len;
-    for (int pass = 0; pass < 16; pass++) {
+    for (int pass = 0; pass < 4; pass++) {
         int found = 0;
-        for (int k = 0; k < 16; k++)
+        for (int k = 0; k < 4; k++)
             if (r->pending[k].used && r->pending[k].seq == r->next) {
                 size_t z = r->pending[k].len;
                 if (!stream_append(r, r->pending[k].data, z)) {
