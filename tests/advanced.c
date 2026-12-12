@@ -203,7 +203,7 @@ int main(void) {
     /* IPv4: out-of-order fragments reconstruct one complete datagram. */
     {
         uint8_t f0[28] = {0x45,0,0,28,0x12,0x34,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
-        uint8_t f1[28] = {0x45,0,0,28,0x12,0x34,0,2,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x34,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
         uint8_t outip[128]; size_t outn=0;
         for (int i=0;i<8;i++) f0[20+i]=(uint8_t)(i+1);
         for (int i=0;i<8;i++) f1[20+i]=(uint8_t)(i+9);
@@ -213,7 +213,7 @@ int main(void) {
         assert((outip[6]&0x3f)==0 && outip[7]==0);
         for(int i=0;i<16;i++) assert(outip[20+i]==(uint8_t)(i+1));
         /* IPv4 header checksum is recomputed. */
-        assert(ip_checksum(outip,20)==0);
+        { uint32_t sum=0; for(int i=0;i<20;i+=2) sum += ((uint32_t)outip[i]<<8)|outip[i+1]; while(sum>>16) sum=(sum&0xffffu)+(sum>>16); assert((uint16_t)sum==0xffffu); }
     }
     /* IPv4 overlapping fragments are rejected and never normalized by guessing. */
     {
