@@ -410,7 +410,7 @@ static int ip_link_offset(const uint8_t *p, size_t n, int dlt, size_t *off, uint
         return 1;
     }
     if (dlt == 0 || dlt == 108) { /* DLT_NULL / DLT_LOOP */
-        if (n < 4) return 0;
+        if (n < 5) return 0;
         *off = 4; *etype = (p[4] >> 4) == 4 ? 0x0800 : (p[4] >> 4) == 6 ? 0x86dd : 0;
         return 1;
     }
@@ -752,6 +752,8 @@ void arids_capacity_stats(AridsCapacityStats *out) {
     pthread_mutex_lock(&v6mu);
     out->ipv6_map_evictions = v6_evictions;
     pthread_mutex_unlock(&v6mu);
+    arids_ip_reasm_stats(&out->ip_frag_completed, &out->ip_frag_drops, &out->ip_frag_evictions,
+                         &out->ip_frag_timeouts, &out->ip_frag_overlaps);
 }
 static uint32_t khash(const uint8_t *a, const uint8_t *b, uint16_t sp, uint16_t dp) {
     uint32_t h = 2166136261u;
@@ -890,7 +892,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
                 }
             }
         }
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < 16; k++)
             if (!r->pending[k].used) {
                 PendingSeg *q = &r->pending[k];
                 q->used = 1;
@@ -913,7 +915,7 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
     r->next += (uint32_t)len;
     for (int pass = 0; pass < 16; pass++) {
         int found = 0;
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < 16; k++)
             if (r->pending[k].used && r->pending[k].seq == r->next) {
                 size_t z = r->pending[k].len;
                 if (!stream_append(r, r->pending[k].data, z)) {
