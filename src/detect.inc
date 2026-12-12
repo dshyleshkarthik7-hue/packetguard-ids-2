@@ -170,7 +170,7 @@ static void dsyn_check(const Pkt *p) {
 #define FRAG_SLOTS 256
 #define FRAG_IVS 8
 typedef struct {
-    uint32_t src, dst;
+    uint8_t src[16], dst[16];
     uint32_t id;
     uint8_t proto, used, n, family;
     time_t first;
@@ -180,11 +180,16 @@ static FragEnt frg[FRAG_SLOTS];
 static void frag_check(Host *h, const Pkt *p) {
     if (!p->frag)
         return;
-    uint32_t i = h32(p->src ^ h32(p->dst) ^ p->fid ^ p->fproto ^ (uint32_t)p->family) % FRAG_SLOTS;
+    uint32_t hash = 2166136261u ^ p->fid ^ p->fproto ^ (uint32_t)p->family;
+    for (unsigned j = 0; j < 16; j++) {
+        hash = (hash ^ p->srcaddr[j]) * 16777619u;
+        hash = (hash ^ p->dstaddr[j]) * 16777619u;
+    }
+    uint32_t i = h32(hash) % FRAG_SLOTS;
     FragEnt *e = NULL, *oldest = NULL;
     for (unsigned k = 0; k < 8; k++) {
         FragEnt *x = &frg[(i + k) % FRAG_SLOTS];
-        if (x->used && x->src == p->src && x->dst == p->dst && x->id == p->fid &&
+        if (x->used && !memcmp(x->src, p->srcaddr, 16) && !memcmp(x->dst, p->dstaddr, 16) && x->id == p->fid &&
             x->proto == p->fproto && x->family == p->family && p->ts - x->first <= 30) {
             e = x;
             break;
@@ -200,12 +205,12 @@ static void frag_check(Host *h, const Pkt *p) {
         if (e) S.evict++;
     }
     if (!e) { S.evict++; return; }
-    if (!e->used || e->src != p->src || e->dst != p->dst || e->id != p->fid ||
+    if (!e->used || memcmp(e->src, p->srcaddr, 16) || memcmp(e->dst, p->dstaddr, 16) || e->id != p->fid ||
         e->proto != p->fproto || e->family != p->family || p->ts - e->first > 30) {
         memset(e, 0, sizeof *e);
         e->used = 1;
-        e->src = p->src;
-        e->dst = p->dst;
+        memcpy(e->src, p->srcaddr, 16);
+        memcpy(e->dst, p->dstaddr, 16);
         e->id = p->fid;
         e->proto = p->fproto;
         e->family = p->family;
