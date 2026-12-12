@@ -102,17 +102,47 @@ int main(void) {
     ip[39] = 2;
     unsigned char a[16], b[16], proto = 0;
     size_t off = 0;
-    int nf = 0;
-    assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf));
-    assert(proto == 6 && off == 40 && !nf);
+    int nf = 0, more = 0, frag_bad = 0, frag_present = 0;
+    uint32_t frag_id = 0, frag_off = 0, frag_len = 0;
+    uint8_t frag_proto = 0;
+    assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(proto == 6 && off == 40 && !nf && !frag_present);
     unsigned char frag[48] = {0x60, 0, 0, 0, 0, 8, 44, 64};
     memcpy(frag + 8, ip + 8, 32);
     frag[40] = 6;
     frag[42] = 0;
     frag[43] = 8;
-    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf));
-    assert(proto == 6 && off == 48 && nf);
-    assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf));
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(proto == 6 && off == 48 && nf && frag_present && frag_off == 8);
+    /* Reserved fragment-header bits are surfaced as an anomaly. */
+    frag[43] = 2;
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(frag_bad);
+    assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf,
+                             &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    /* Atomic fragments (offset=0, M=0) still have a fragment header. */
+    frag[43] = 0;
+    frag[5] = 8;
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(frag_present && !nf && !more);
+    /* Extension headers after Fragment Header must retain one fragment key. */
+    unsigned char extfrag[64] = {0x60, 0, 0, 0, 0, 24, 44, 64};
+    memcpy(extfrag + 8, ip + 8, 32);
+    extfrag[40] = 60; /* Destination Options follows Fragment Header. */
+    extfrag[48] = 6;  /* TCP follows Destination Options. */
+    extfrag[49] = 0;
+    assert(arids_ipv6_parse(extfrag, sizeof extfrag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(frag_present && frag_proto == 60 && proto == 6 && off == 56);
+    extfrag[42] = 0;
+    extfrag[43] = 8; /* Non-first fragment offset = 8 bytes. */
+    assert(arids_ipv6_parse(extfrag, sizeof extfrag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(nf && frag_proto == 60 && proto == 60);
     unsigned char s[16] = {0}, d[16] = {0}, out[64];
     const unsigned char x[] = "union ", y[] = "select";
     assert(arids_tcp_reasm_feed(s, d, 1234, 80, 100, 0x02, NULL, 0, 1, out, sizeof out) == 0);
@@ -127,6 +157,17 @@ int main(void) {
     assert(arids_tcp_reasm_feed(s2, d2, 2222, 80, 501, 0x18, (const unsigned char *)"hello", 5, 12, out, sizeof out) ==
            10);
     assert(!memcmp(out, "helloworld", 10));
+    /* TCP serial-number arithmetic must handle 32-bit sequence wraparound. */
+    {
+        unsigned char sw[16] = {9}, dw[16] = {8};
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 0xfffffffeu, 0x02, NULL, 0, 30, out, sizeof out) == 0);
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 0xffffffffu, 0x18,
+                                    (const unsigned char *)"ab", 2, 31, out, sizeof out) == 2);
+        assert(!memcmp(out, "ab", 2));
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 1u, 0x18,
+                                    (const unsigned char *)"cd", 2, 32, out, sizeof out) == 4);
+        assert(!memcmp(out, "abcd", 4));
+    }
     unsigned char s3[16] = {3}, d3[16] = {4};
     assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1000, 0x02, NULL, 0, 20, out, sizeof out) == 0);
     assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1001, 0x18, (const unsigned char *)"abcdef", 6, 21, out,
@@ -158,6 +199,49 @@ int main(void) {
         char txt[64];
         assert(arids_ipv6_text(ids[N - 1], txt, sizeof txt) && !strcmp(txt, "2001:db8::4e1f"));
     }
+
+    /* IPv4: out-of-order fragments reconstruct one complete datagram. */
+    {
+        uint8_t f0[28] = {0x45,0,0,28,0x12,0x34,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x34,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t outip[128]; size_t outn=0;
+        for (int i=0;i<8;i++) f0[20+i]=(uint8_t)(i+1);
+        for (int i=0;i<8;i++) f1[20+i]=(uint8_t)(i+9);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,100,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,101,outip,sizeof outip,&outn)==2);
+        assert(outn==36 && outip[2]==0 && outip[3]==36);
+        assert((outip[6]&0x3f)==0 && outip[7]==0);
+        for(int i=0;i<16;i++) assert(outip[20+i]==(uint8_t)(i+1));
+        /* IPv4 header checksum is recomputed. */
+        { uint32_t sum=0; for(int i=0;i<20;i+=2) sum += ((uint32_t)outip[i]<<8)|outip[i+1]; while(sum>>16) sum=(sum&0xffffu)+(sum>>16); assert((uint16_t)sum==0xffffu); }
+    }
+    /* IPv4 overlapping fragments are rejected (the second starts at byte 8). */
+    {
+        uint8_t f0[36] = {0x45,0,0,36,0x12,0x35,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t outip[128]; size_t outn=0;
+        memset(f0+20,'A',16); memset(f1+20,'B',8);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,110,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,111,outip,sizeof outip,&outn)==0);
+    }
+    /* IPv6: remove Fragment Header, repair Payload Length, then expose UDP. */
+    {
+        uint8_t f0[56] = {0x60,0,0,0,0,16,44,64};
+        uint8_t f1[52] = {0x60,0,0,0,0,12,44,64};
+        uint8_t outip[128]; size_t outn=0;
+        f0[8]=0x20; f0[9]=1; f0[23]=1; f0[24]=0x20; f0[25]=1; f0[39]=2;
+        memcpy(f1+8,f0+8,32);
+        f0[40]=17; f0[42]=0; f0[43]=1; f0[47]=7;
+        f1[40]=17; f1[42]=0; f1[43]=8; f1[47]=7;
+        for(int i=0;i<8;i++) f0[48+i]=(uint8_t)(0xa0+i);
+        for(int i=0;i<4;i++) f1[48+i]=(uint8_t)(0xb0+i);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,120,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,121,outip,sizeof outip,&outn)==2);
+        assert(outn==52 && outip[6]==17 && outip[4]==0 && outip[5]==12);
+        for(int i=0;i<8;i++) assert(outip[40+i]==(uint8_t)(0xa0+i));
+        for(int i=0;i<4;i++) assert(outip[48+i]==(uint8_t)(0xb0+i));
+    }
+
     puts("PASS Aho-Corasick, dual-stack CIDR, DNS/HTTP/TLS metadata, IPv6 parser, collision-free IPv6 ids and TCP "
          "overlap handling");
     return 0;

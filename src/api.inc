@@ -66,6 +66,8 @@ static void api_summary(Buf *b) {
         if (flows[i].used && now - flows[i].last <= FLOW_TTL)
             flows_active++;
     double th = threat > 100 ? 100 : threat;
+    AridsCapacityStats caps = {0};
+    arids_capacity_stats(&caps);
     char st[24];
     tstr(S.start, st, sizeof st, "%H:%M:%S");
     bp(b, "{\"version\":\"" VERSION "\",\"mode\":\"%s\",\"iface\":", G.mode);
@@ -77,6 +79,8 @@ static void api_summary(Buf *b) {
        "\"alerts_total\":%llu,\"active_alerts\":%d,\"new_alerts_1m\":%d,\"threat\":%.0f,\"threat_level\":\"%s\","
        "\"flows_active\":%d,\"flows_total\":%llu,\"cpu\":%.1f,\"mem\":%.1f,\"rss_kb\":%ld,"
        "\"rules_loaded\":%d,\"rules_total\":%d,\"pcap_recv\":%u,\"pcap_drop\":%u,\"evictions\":%llu,"
+       "\"reassembly_evictions\":%llu,\"reassembly_drops\":%llu,\"overlap_drops\":%llu,"
+       "\"reassembly_queue_overflows\":%llu,\"ipv6_map_evictions\":%llu,"
        "\"window\":%u,\"cooldown\":%u,\"auth\":%s,"
        "\"protocols\":{\"TCP\":%llu,\"UDP\":%llu,\"ICMP\":%llu,\"DNS\":%llu,\"HTTP\":%llu,\"HTTPS\":%llu,\"ARP\":%llu,"
        "\"Other\":%llu}}",
@@ -87,7 +91,13 @@ static void api_summary(Buf *b) {
        : th < 75 ? "High"
                  : "Critical",
        flows_active, (unsigned long long)S.flows_total, cpu_pct, mem_pct, rss_kb, enabled, R_COUNT, ps_recv, ps_drop,
-       (unsigned long long)S.evict, G.window, G.cooldown, G.token[0] ? "true" : "false", (unsigned long long)S.tcp,
+       (unsigned long long)S.evict, (unsigned long long)caps.reassembly_evictions,
+       (unsigned long long)caps.reassembly_drops, (unsigned long long)caps.overlap_drops,
+       (unsigned long long)caps.queue_overflows, (unsigned long long)caps.ipv6_map_evictions,
+       (unsigned long long)caps.ip_frag_completed, (unsigned long long)caps.ip_frag_drops,
+       (unsigned long long)caps.ip_frag_evictions, (unsigned long long)caps.ip_frag_timeouts,
+       (unsigned long long)caps.ip_frag_overlaps,
+       G.window, G.cooldown, G.token[0] ? "true" : "false", (unsigned long long)S.tcp,
        (unsigned long long)S.udp, (unsigned long long)S.icmp, (unsigned long long)S.dns, (unsigned long long)S.http,
        (unsigned long long)S.https, (unsigned long long)S.arp, (unsigned long long)S.other);
 }

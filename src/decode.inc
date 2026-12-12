@@ -48,8 +48,11 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
     if (et == 0x86dd) {
         uint8_t proto = 0, a6[16], b6[16];
         size_t l4off = 0;
-        int nonfirst = 0;
-        if (!arids_ipv6_parse(d + off, cap - off, a6, b6, &proto, &l4off, &nonfirst))
+        int nonfirst = 0, more_fragments = 0, fragment_bad = 0, fragment_present = 0;
+        uint8_t fragment_proto = 0;
+        uint32_t fragment_id = 0, fragment_offset = 0, fragment_length = 0;
+        if (!arids_ipv6_parse(d + off, cap - off, a6, b6, &proto, &l4off, &nonfirst,
+                              &fragment_id, &fragment_offset, &fragment_length, &more_fragments, &fragment_bad, &fragment_present, &fragment_proto))
             return;
         p->kind = K_IP;
         p->family = 6;
@@ -57,7 +60,14 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
         memcpy(p->dstaddr, b6, 16);
         p->src = arids_ipv6_id(a6);
         p->dst = arids_ipv6_id(b6);
-        p->proto = nonfirst ? 0 : proto;
+        p->proto = (nonfirst || fragment_present) ? 0 : proto;
+        p->frag = (uint8_t)fragment_present;
+        p->fid = fragment_id;
+        p->foff = fragment_offset;
+        p->flen = fragment_length;
+        p->fmf = (uint8_t)more_fragments;
+        p->fproto = fragment_present ? fragment_proto : proto;
+        p->frag_bad = (uint8_t)fragment_bad;
         uint32_t avail = cap - off;
         uint32_t declared = 40u + (uint32_t)be16(d + off + 4);
         if (declared < avail)
@@ -136,9 +146,13 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
         p->fid = be16(ip + 4);
         p->fproto = ip[9];
         p->frag = (p->fmf || p->foff) ? 1 : 0;
+        p->frag_bad = ((ff & 0x8000u) != 0) ||
+                      ((ff & 0x4000u) && (ff & (0x2000u | 0x1fffu))) ||
+                      (p->fmf && (!p->flen || (p->flen & 7u)));
+        if (p->frag_bad) p->frag = 1;
     }
-    if (p->foff) {
-        p->proto = 0;
+    if (p->frag) {
+        p->proto = 0; /* first fragments are inspected only after complete IP reassembly */
         return;
     }
     const uint8_t *l4 = ip + ihl;
@@ -182,9 +196,18 @@ static void on_packet(unsigned char *u, const struct pcap_pkthdr *h, const unsig
     (void)u;
     Pkt p;
     uint64_t before = S.alerts;
+    uint8_t rebuilt[ARIDS_IP_REASM_FRAME];
+    size_t rebuilt_len = 0;
+    int rr = arids_ip_reasm_feed(d, h->caplen, dlt, h->ts.tv_sec,
+                                 rebuilt, sizeof rebuilt, &rebuilt_len);
     decode(d, h->caplen, h->len, h->ts.tv_sec, &p);
-    ingest(&p);
-    /* evidence: keep the packet that triggered an alert, capped at LOG_MAX */
+    ingest(&p); /* preserve fragment telemetry and anomaly detection */
+    if (rr == 2) {
+        Pkt complete;
+        decode(rebuilt, (uint32_t)rebuilt_len, (uint32_t)rebuilt_len, h->ts.tv_sec, &complete);
+        ingest(&complete); /* transport and signatures see only the complete datagram */
+    }
+    /* Evidence retains the original wire fragment that caused an alert. */
     if (evid && S.alerts != before && pcap_dump_ftell(evid) < LOG_MAX) {
         pcap_dump((unsigned char *)evid, h, d);
         pcap_dump_flush(evid);

@@ -11,8 +11,9 @@ typedef struct {
     const uint8_t *pl;
     uint8_t smac[6];
     uint8_t frag, fproto, fmf;
-    uint16_t fid;
+    uint32_t fid;
     uint32_t foff, flen;
+    uint8_t frag_bad;
 } Pkt;
 
 static Host *host_get(uint32_t ip, time_t ts) {
@@ -98,13 +99,14 @@ static void arp_check(const Pkt *p) {
             return;
         }
     }
+    S.evict++; /* bounded ARP map full: record lost visibility */
 }
 static void dns_check(Host *h, const Pkt *p) {
     if (!rules[R_DNS].en || p->plen < 17)
         return;
     /* Only inspect well-formed DNS queries, not responses or arbitrary UDP/53 data. */
     const uint8_t *d = p->pl;
-    if ((d[2] & 0x80) || be16(d + 4) == 0)
+    if ((d[2] & 0x80) || be16(d + 4) != 1)
         return;
     const uint8_t *q = d + 12;
     size_t left = p->plen - 12, total = 0, maxl = 0, nn = 0;
@@ -120,6 +122,8 @@ static void dns_check(Host *h, const Pkt *p) {
             return; /* compression/reserved label forms */
         if (total)
             total++;
+        if (total + l > 253)
+            return;
         total += l;
         if (l > maxl)
             maxl = l;
@@ -146,6 +150,7 @@ static struct {
 static void dsyn_check(const Pkt *p) {
     uint32_t i = h32(p->dst) % 1024;
     if (dsyn[i].ip != p->dst) {
+        if (dsyn[i].ip && p->ts - dsyn[i].first < (time_t)G.window) S.evict++;
         dsyn[i].ip = p->dst;
         dsyn[i].n = 0;
         dsyn[i].first = p->ts;
@@ -161,34 +166,63 @@ static void dsyn_check(const Pkt *p) {
         dsyn[i].n = 0;
     }
 }
-/* IPv4 fragment anomaly tracking (tiny / overlapping / oversized fragments are classic IDS evasion). */
+/* Dual-stack fragment anomaly tracking (tiny / overlapping / malformed fragments are classic IDS evasion). */
 #define FRAG_SLOTS 256
 #define FRAG_IVS 8
 typedef struct {
-    uint32_t src, dst;
-    uint16_t id;
-    uint8_t proto, used, n;
+    uint8_t src[16], dst[16];
+    uint32_t id;
+    uint8_t proto, used, n, family;
     time_t first;
     uint32_t s[FRAG_IVS], e[FRAG_IVS];
 } FragEnt;
 static FragEnt frg[FRAG_SLOTS];
 static void frag_check(Host *h, const Pkt *p) {
-    if (p->family != 4 || !p->frag)
+    if (!p->frag)
         return;
-    uint32_t i = h32(p->src ^ h32(p->dst) ^ ((uint32_t)p->fid << 8) ^ p->fproto) % FRAG_SLOTS;
-    FragEnt *e = &frg[i];
-    if (!e->used || e->src != p->src || e->dst != p->dst || e->id != p->fid || e->proto != p->fproto ||
-        p->ts - e->first > 30) {
+    uint32_t hash = 2166136261u ^ p->fid ^ p->fproto ^ (uint32_t)p->family;
+    for (unsigned j = 0; j < 16; j++) {
+        hash = (hash ^ p->srcaddr[j]) * 16777619u;
+        hash = (hash ^ p->dstaddr[j]) * 16777619u;
+    }
+    uint32_t i = h32(hash) % FRAG_SLOTS;
+    FragEnt *e = NULL, *oldest = NULL;
+    for (unsigned k = 0; k < 8; k++) {
+        FragEnt *x = &frg[(i + k) % FRAG_SLOTS];
+        if (x->used && !memcmp(x->src, p->srcaddr, 16) && !memcmp(x->dst, p->dstaddr, 16) && x->id == p->fid &&
+            x->proto == p->fproto && x->family == p->family && p->ts - x->first <= 30) {
+            e = x;
+            break;
+        }
+        if (!x->used || p->ts - x->first > 30) {
+            if (!e) e = x;
+            continue;
+        }
+        if (!oldest || x->first < oldest->first) oldest = x;
+    }
+    if (!e) {
+        e = oldest;
+        if (e) S.evict++;
+    }
+    if (!e) { S.evict++; return; }
+    if (!e->used || memcmp(e->src, p->srcaddr, 16) || memcmp(e->dst, p->dstaddr, 16) || e->id != p->fid ||
+        e->proto != p->fproto || e->family != p->family || p->ts - e->first > 30) {
         memset(e, 0, sizeof *e);
         e->used = 1;
-        e->src = p->src;
-        e->dst = p->dst;
+        memcpy(e->src, p->srcaddr, 16);
+        memcpy(e->dst, p->dstaddr, 16);
         e->id = p->fid;
         e->proto = p->fproto;
+        e->family = p->family;
         e->first = p->ts;
     }
     uint32_t start = p->foff, end = p->foff + p->flen;
-    if (end > 65535) {
+    if (p->frag_bad || (p->fmf && (!p->flen || (p->flen & 7u)))) {
+        fire(h, R_FRAG, p->ts, p->src, p->dst, "Malformed IPv%u fragment (id %u, offset %u, length %u)",
+             p->family, p->fid, p->foff, p->flen);
+        return;
+    }
+    if (end < start || end > (p->family == 4 ? 65535u : 65535u)) {
         fire(h, R_FRAG, p->ts, p->src, p->dst, "Fragment reassembles past 65535 bytes (id %u)", p->fid);
         return;
     }
@@ -201,7 +235,7 @@ static void frag_check(Host *h, const Pkt *p) {
         if (start == e->s[k] && end == e->e[k])
             return; /* identical retransmission */
         if (start < e->e[k] && end > e->s[k]) {
-            fire(h, R_FRAG, p->ts, p->src, p->dst, "Overlapping fragments (id %u, bytes %u-%u vs %u-%u)", p->fid, start,
+            fire(h, R_FRAG, p->ts, p->src, p->dst, "Overlapping IPv%u fragments (id %u, bytes %u-%u vs %u-%u)", p->family, p->fid, start,
                  end, e->s[k], e->e[k]);
             return;
         }
@@ -210,6 +244,8 @@ static void frag_check(Host *h, const Pkt *p) {
         e->s[e->n] = start;
         e->e[e->n] = end;
         e->n++;
+    } else {
+        S.evict++; /* interval capacity exhausted: report lost fragment visibility */
     }
 }
 static void analyze(const Pkt *p) {
@@ -349,8 +385,11 @@ static void flow_touch(const Pkt *p) {
         if (!old || f->last < old->last)
             old = f;
     }
-    if (!cand)
+    if (!cand) {
         cand = old;
+        if (cand) S.evict++;
+    }
+    if (!cand) { S.evict++; return; }
     memset(cand, 0, sizeof *cand);
     cand->used = 1;
     cand->a = a;
