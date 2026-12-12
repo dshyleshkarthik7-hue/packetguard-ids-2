@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
-#define ARIDS_REASM_MAX 65536
+#define ARIDS_REASM_MAX 4096
 #define ARIDS_IP_REASM_FRAME (16384u + 65535u)
 #define ARIDS_REASM_SLOTS 512
 #define ARIDS_AC_MAX_NODES 4096
@@ -25,6 +25,7 @@ int arids_ipv6_parse(const uint8_t *packet, size_t captured, uint8_t src[16], ui
                      uint32_t *fragment_offset, uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present, uint8_t *fragment_proto);
 typedef struct {
     uint64_t reassembly_evictions, reassembly_drops, overlap_drops, queue_overflows, ipv6_map_evictions;
+    uint64_t ip_frag_completed, ip_frag_drops, ip_frag_evictions, ip_frag_timeouts, ip_frag_overlaps;
 } AridsCapacityStats;
 void arids_capacity_stats(AridsCapacityStats *out);
 /* Returns 1 for unfragmented input, 0 while pending/rejected, 2 when out is a
