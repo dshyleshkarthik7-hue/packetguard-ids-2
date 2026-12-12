@@ -104,8 +104,9 @@ int main(void) {
     size_t off = 0;
     int nf = 0, more = 0, frag_bad = 0, frag_present = 0;
     uint32_t frag_id = 0, frag_off = 0, frag_len = 0;
+    uint8_t frag_proto = 0;
     assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf,
-                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
     assert(proto == 6 && off == 40 && !nf && !frag_present);
     unsigned char frag[48] = {0x60, 0, 0, 0, 0, 8, 44, 64};
     memcpy(frag + 8, ip + 8, 32);
@@ -128,6 +129,20 @@ int main(void) {
     assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
                             &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
     assert(frag_present && !nf && !more);
+    /* Extension headers after Fragment Header must retain one fragment key. */
+    unsigned char extfrag[64] = {0x60, 0, 0, 0, 0, 24, 44, 64};
+    memcpy(extfrag + 8, ip + 8, 32);
+    extfrag[40] = 60; /* Destination Options follows Fragment Header. */
+    extfrag[48] = 6;  /* TCP follows Destination Options. */
+    extfrag[49] = 0;
+    assert(arids_ipv6_parse(extfrag, sizeof extfrag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(frag_present && frag_proto == 60 && proto == 6 && off == 56);
+    extfrag[42] = 0;
+    extfrag[43] = 8; /* Non-first fragment offset = 8 bytes. */
+    assert(arids_ipv6_parse(extfrag, sizeof extfrag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
+    assert(nf && frag_proto == 60 && proto == 60);
     unsigned char s[16] = {0}, d[16] = {0}, out[64];
     const unsigned char x[] = "union ", y[] = "select";
     assert(arids_tcp_reasm_feed(s, d, 1234, 80, 100, 0x02, NULL, 0, 1, out, sizeof out) == 0);
