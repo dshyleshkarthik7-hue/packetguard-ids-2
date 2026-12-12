@@ -20,7 +20,12 @@ int arids_ac_build(const char *const *patterns, size_t count);
 int arids_ac_match(const uint8_t *data, size_t len);
 void arids_ac_reset(void);
 int arids_ipv6_parse(const uint8_t *packet, size_t captured, uint8_t src[16], uint8_t dst[16], uint8_t *proto,
-                     size_t *l4off, int *nonfirst_fragment);
+                     size_t *l4off, int *nonfirst_fragment, uint32_t *fragment_id,
+                     uint32_t *fragment_offset, uint32_t *fragment_length, int *more_fragments, int *fragment_bad);
+typedef struct {
+    uint64_t reassembly_evictions, reassembly_drops, overlap_drops, queue_overflows, ipv6_map_evictions;
+} AridsCapacityStats;
+void arids_capacity_stats(AridsCapacityStats *out);
 uint32_t arids_ipv6_id(const uint8_t addr[16]);
 int arids_ipv6_text(uint32_t id, char *out, size_t outlen);
 size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16_t sport, uint16_t dport, uint32_t seq,
