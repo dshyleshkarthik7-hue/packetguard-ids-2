@@ -196,7 +196,7 @@ static void on_packet(unsigned char *u, const struct pcap_pkthdr *h, const unsig
     (void)u;
     Pkt p;
     uint64_t before = S.alerts;
-    uint8_t rebuilt[IP_REASM_FRAME];
+    uint8_t rebuilt[ARIDS_IP_REASM_FRAME];
     size_t rebuilt_len = 0;
     int rr = arids_ip_reasm_feed(d, h->caplen, dlt, h->ts.tv_sec,
                                  rebuilt, sizeof rebuilt, &rebuilt_len);
