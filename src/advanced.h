@@ -26,7 +26,6 @@ int arids_ipv6_parse(const uint8_t *packet, size_t captured, uint8_t src[16], ui
 typedef struct {
     uint64_t reassembly_evictions, reassembly_drops, overlap_drops, queue_overflows, ipv6_map_evictions;
     uint64_t ip_frag_completed, ip_frag_drops, ip_frag_evictions, ip_frag_timeouts, ip_frag_overlaps;
-    uint64_t ip_frag_completed, ip_frag_drops, ip_frag_evictions, ip_frag_timeouts, ip_frag_overlaps;
 } AridsCapacityStats;
 void arids_capacity_stats(AridsCapacityStats *out);
 /* Returns 1 for unfragmented input, 0 while pending/rejected, 2 when out is a
