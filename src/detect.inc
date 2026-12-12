@@ -166,7 +166,7 @@ static void dsyn_check(const Pkt *p) {
         dsyn[i].n = 0;
     }
 }
-/* IPv4 fragment anomaly tracking (tiny / overlapping / oversized fragments are classic IDS evasion). */
+/* Dual-stack fragment anomaly tracking (tiny / overlapping / malformed fragments are classic IDS evasion). */
 #define FRAG_SLOTS 256
 #define FRAG_IVS 8
 typedef struct {
@@ -244,6 +244,8 @@ static void frag_check(Host *h, const Pkt *p) {
         e->s[e->n] = start;
         e->e[e->n] = end;
         e->n++;
+    } else {
+        S.evict++; /* interval capacity exhausted: report lost fragment visibility */
     }
 }
 static void analyze(const Pkt *p) {
