@@ -1,7 +1,7 @@
 services:
   packetguard2:
     build: .
-    image: packetguard2:5.0.0
+    image: packetguard2:2.0.0
     container_name: packetguard2
     restart: unless-stopped
     network_mode: host

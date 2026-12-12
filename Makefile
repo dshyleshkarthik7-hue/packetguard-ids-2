@@ -26,15 +26,15 @@ run: $(TARGET)
 demo: $(TARGET)
 	./$(TARGET) --demo -d demo-data
 
-test: $(TARGET)
+test: $(TARGET) test-advanced
 	sh tests/run.sh
 	python3 tests/security.py
 	python3 tests/parser.py
 	python3 tests/ipv6.py
-	$(MAKE) test-advanced
 
 # Separate instrumented build; does not overwrite the normal release binary.
 test-sanitize: build/assets.h
+	@mkdir -p build
 	$(CC) -std=gnu11 -O1 -g3 -Wall -Wextra -Wpedantic -Wformat=2 -Wno-format-nonliteral -Wno-misleading-indentation -fno-omit-frame-pointer -fsanitize=address,undefined -Ibuild -o build/packetguard2-asan src/packetguard.c src/advanced.c -lpcap -lpthread -fsanitize=address,undefined
 	PACKETGUARD_BIN=./build/packetguard2-asan sh tests/run.sh
 	PACKETGUARD_BIN=./build/packetguard2-asan python3 tests/parser.py
