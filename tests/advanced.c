@@ -142,6 +142,17 @@ int main(void) {
     assert(arids_tcp_reasm_feed(s2, d2, 2222, 80, 501, 0x18, (const unsigned char *)"hello", 5, 12, out, sizeof out) ==
            10);
     assert(!memcmp(out, "helloworld", 10));
+    /* TCP serial-number arithmetic must handle 32-bit sequence wraparound. */
+    {
+        unsigned char sw[16] = {9}, dw[16] = {8};
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 0xfffffffeu, 0x02, NULL, 0, 30, out, sizeof out) == 0);
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 0xffffffffu, 0x18,
+                                    (const unsigned char *)"ab", 2, 31, out, sizeof out) == 2);
+        assert(!memcmp(out, "ab", 2));
+        assert(arids_tcp_reasm_feed(sw, dw, 3333, 80, 1u, 0x18,
+                                    (const unsigned char *)"cd", 2, 32, out, sizeof out) == 4);
+        assert(!memcmp(out, "abcd", 4));
+    }
     unsigned char s3[16] = {3}, d3[16] = {4};
     assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1000, 0x02, NULL, 0, 20, out, sizeof out) == 0);
     assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1001, 0x18, (const unsigned char *)"abcdef", 6, 21, out,
