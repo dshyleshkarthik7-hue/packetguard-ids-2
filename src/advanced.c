@@ -354,9 +354,9 @@ int arids_ac_match(const uint8_t *d, size_t n) {
 /* IPv6 parser with bounded extension-header traversal. */
 int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16], uint8_t *proto, size_t *off,
                      int *nonfirst, uint32_t *fragment_id, uint32_t *fragment_offset,
-                     uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present) {
+                     uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present, uint8_t *fragment_proto) {
     if (!p || !src || !dst || !proto || !off || !nonfirst || !fragment_id || !fragment_offset ||
-        !fragment_length || !more_fragments || !fragment_bad || !fragment_present || n < 40 || (p[0] >> 4) != 6)
+        !fragment_length || !more_fragments || !fragment_bad || !fragment_present || !fragment_proto || n < 40 || (p[0] >> 4) != 6)
         return 0;
     size_t plen = ((size_t)p[4] << 8) | p[5];
     if (plen > n - 40)
@@ -366,6 +366,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
     uint8_t nh = p[6];
     size_t pos = 40, end = 40 + plen, declared_end = 40 + (((size_t)p[4] << 8) | p[5]);
     *nonfirst = *more_fragments = *fragment_bad = *fragment_present = 0;
+    *fragment_proto = 0;
     *fragment_id = *fragment_offset = *fragment_length = 0;
     int saw_fragment = 0;
     for (int count = 0; count < 8; count++) {
@@ -383,6 +384,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
                 return 0;
             saw_fragment = 1;
             *fragment_present = 1;
+            *fragment_proto = p[pos];
             uint16_t field = (uint16_t)((p[pos + 2] << 8) | p[pos + 3]);
             *fragment_bad = (field & 0x0006u) != 0;
             *fragment_offset = (uint32_t)(field & 0xfff8u);
@@ -552,23 +554,21 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
         return 0;
     pthread_mutex_lock(&rmu);
     uint32_t hash = khash(src, dst, sp, dp) % ARIDS_REASM_SLOTS;
-    Reasm *r = NULL, *oldest = NULL;
+    Reasm *r = NULL, *free_slot = NULL, *oldest = NULL;
     for (int k = 0; k < 8; k++) {
         Reasm *x = &rs[(hash + (uint32_t)k) % ARIDS_REASM_SLOTS];
         if (x->used && x->sp == sp && x->dp == dp && !memcmp(x->src, src, 16) && !memcmp(x->dst, dst, 16)) {
             r = x;
             break;
         }
-        if (!x->used || now - x->last > 30) {
-            r = x;
-            break;
-        }
-        if (!oldest || x->last < oldest->last)
+        if ((!x->used || now - x->last > 30) && !free_slot)
+            free_slot = x;
+        else if (x->used && now - x->last <= 30 && (!oldest || x->last < oldest->last))
             oldest = x;
     }
     if (!r) {
-        r = oldest;
-        if (r && r->used)
+        r = free_slot ? free_slot : oldest;
+        if (!free_slot && r && r->used)
             reasm_evictions++;
     }
     if (!r) {
