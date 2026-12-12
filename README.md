@@ -17,7 +17,7 @@ The design priorities remain practical systems engineering: iterative packet pro
 - Reassembles a bounded portion of TCP streams for byte-signature inspection.
 - Extracts visible DNS query names, HTTP request metadata, and TLS ClientHello SNI without decrypting TLS.
 - Writes human-readable logs, JSONL alerts, and bounded evidence PCAP output.
-- Serves a local web dashboard and JSON API from the same C application.
+- Serves a browser-based dashboard and JSON API from the same C application. The dashboard is a control/visualisation interface for the sensor process; it is not a hosted traffic-collection service.
 
 ## Detection rules
 
@@ -51,7 +51,7 @@ Rules and thresholds are configurable in `config/packetguard.conf`. Payload patt
 - C compiler (GCC or Clang)
 - GNU Make
 - libpcap development headers/library
-- Python 3 for the test suite
+- Python 3 for the existing test and evaluation helper scripts (the IDS engine and packet-processing implementation are written in C)
 
 Optional: Docker / Docker Compose.
 
@@ -114,9 +114,19 @@ make eval
 - `make test-sanitize` builds separate AddressSanitizer/UndefinedBehaviorSanitizer binaries and runs the applicable suites.
 - `make eval` runs a small **synthetic smoke evaluation**. It is not a real-world accuracy benchmark.
 
+## Sensor deployment model
+
+PacketGuard IDS 2 is a **sensor that must run on the machine or server whose network-interface traffic you intend to inspect**. It is not a cloud-hosted IDS service, and opening its dashboard from a browser does not cause PacketGuard to capture the browser device's traffic.
+
+- **Local computer:** captures packets visible to the selected local interface.
+- **Dedicated server or cloud VM:** captures packets visible to that server/VM's virtual or physical interface, subject to the host and cloud network configuration.
+- **Other machines on a LAN:** their traffic is not automatically visible to a sensor on an ordinary switched network. To monitor a wider segment, route the relevant traffic through the sensor or configure a network TAP/SPAN/mirror port to deliver a copy to its capture interface.
+
+The capture scope is determined by the interface and packets delivered to it, not by where the dashboard is opened. Promiscuous mode may help receive mirrored traffic but does not bypass switch, hypervisor, or cloud-provider isolation.
+
 ## Dashboard and API
 
-The dashboard defaults to `127.0.0.1:8080`. The API includes health, summary, time-series, alerts, hosts, ports, flows, rules, logs, reports, and CSV export endpoints. Rule and blacklist changes are exposed through POST endpoints.
+The dashboard defaults to `127.0.0.1:8080`. It is a browser-based view of the locally running PacketGuard sensor and its captured events; it does not collect traffic independently. The API includes health, summary, time-series, alerts, hosts, ports, flows, rules, logs, reports, and CSV export endpoints. Rule and blacklist changes are exposed through POST endpoints.
 
 Set a strong token (at least 16 characters) when exposing the dashboard beyond loopback:
 
@@ -178,7 +188,7 @@ For independent evaluation, use appropriately licensed, labelled datasets such a
 
 PacketGuard began as a small, single-file C/libpcap sensor. Its first version concentrated on understanding packet movement, validating IPv4/TCP headers, tracking source activity, and identifying basic network threats. Version 2 builds on those foundations rather than replacing the original project's purpose: keep packet processing iterative, memory use bounded, and detection behavior inspectable.
 
-The project roadmap is intentionally separate from implemented functionality. SQLite-backed history, prevention/IPS, distributed agents, and eBPF/XDP acceleration are future possibilities, not current capabilities.
+The project remains focused on learning and engineering in C: packet capture, protocol decoding, stateful detection, memory management, performance, and safe systems programming. Python is used only by existing test/evaluation helper scripts; there is no planned move of the IDS engine to Python or a machine-learning replacement. Potential future work such as SQLite-backed history, prevention/IPS, distributed agents, and eBPF/XDP acceleration is not current functionality.
 
 ## License
 
