@@ -354,9 +354,9 @@ int arids_ac_match(const uint8_t *d, size_t n) {
 /* IPv6 parser with bounded extension-header traversal. */
 int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16], uint8_t *proto, size_t *off,
                      int *nonfirst, uint32_t *fragment_id, uint32_t *fragment_offset,
-                     uint32_t *fragment_length, int *more_fragments, int *fragment_bad) {
+                     uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present) {
     if (!p || !src || !dst || !proto || !off || !nonfirst || !fragment_id || !fragment_offset ||
-        !fragment_length || !more_fragments || !fragment_bad || n < 40 || (p[0] >> 4) != 6)
+        !fragment_length || !more_fragments || !fragment_bad || !fragment_present || n < 40 || (p[0] >> 4) != 6)
         return 0;
     size_t plen = ((size_t)p[4] << 8) | p[5];
     if (plen > n - 40)
@@ -365,7 +365,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
     memcpy(dst, p + 24, 16);
     uint8_t nh = p[6];
     size_t pos = 40, end = 40 + plen;
-    *nonfirst = *more_fragments = *fragment_bad = 0;
+    *nonfirst = *more_fragments = *fragment_bad = *fragment_present = 0;
     *fragment_id = *fragment_offset = *fragment_length = 0;
     int saw_fragment = 0;
     for (int count = 0; count < 8; count++) {
@@ -382,6 +382,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
             if (saw_fragment || end - pos < 8)
                 return 0;
             saw_fragment = 1;
+            *fragment_present = 1;
             uint16_t field = (uint16_t)((p[pos + 2] << 8) | p[pos + 3]);
             *fragment_bad = (field & 0x0006u) != 0;
             *fragment_offset = (uint32_t)(field & 0xfff8u);
