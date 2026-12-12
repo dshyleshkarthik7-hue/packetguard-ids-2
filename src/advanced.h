@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <time.h>
 #define ARIDS_REASM_MAX 65536
-#define IP_REASM_FRAME (16384u + 65535u)
+#define ARIDS_IP_REASM_FRAME (16384u + 65535u)
 #define ARIDS_REASM_SLOTS 512
 #define ARIDS_AC_MAX_NODES 4096
 #define ARIDS_AC_MAX_PATTERNS 128
