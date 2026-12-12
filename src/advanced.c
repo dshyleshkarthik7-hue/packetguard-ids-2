@@ -351,6 +351,236 @@ int arids_ac_match(const uint8_t *d, size_t n) {
     return 0;
 }
 
+
+/*
+ * Bounded, complete IPv4/IPv6 fragment reassembly.
+ * A datagram is emitted only after offset zero, a final fragment, and every
+ * byte in the interval [0, final_length) have arrived. Any overlap is rejected
+ * (RFC 5722-style conservative policy); incomplete datagrams expire after 30s.
+ * Resource ceilings are explicit: 64 concurrent datagrams, 65535 fragmentable
+ * bytes per datagram, and at most 16 KiB of unfragmentable headers.
+ */
+#define IP_REASM_SLOTS 64
+#define IP_REASM_MAX 65535u
+#define IP_REASM_BITMAP ((IP_REASM_MAX + 7u) / 8u)
+#define IP_REASM_HEADER 16384u
+#define IP_REASM_FRAME (IP_REASM_HEADER + IP_REASM_MAX)
+typedef struct {
+    int used, have_first, have_last;
+    uint8_t family, proto, src[16], dst[16];
+    uint32_t id, final_len, received;
+    time_t last;
+    size_t prefix_len, l3off, next_header_off;
+    uint8_t frag_next;
+    uint8_t prefix[IP_REASM_HEADER];
+    uint8_t bytes[IP_REASM_MAX];
+    uint8_t present[IP_REASM_BITMAP];
+} IpFragEntry;
+static IpFragEntry ipfrags[IP_REASM_SLOTS];
+static uint64_t ipfrag_completed, ipfrag_drops, ipfrag_evictions, ipfrag_timeouts, ipfrag_overlaps;
+
+static uint16_t ip_checksum(const uint8_t *p, size_t n) {
+    uint32_t sum = 0;
+    while (n > 1) {
+        sum += ((uint32_t)p[0] << 8) | p[1];
+        p += 2; n -= 2;
+    }
+    if (n) sum += (uint32_t)p[0] << 8;
+    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+static int ip_link_offset(const uint8_t *p, size_t n, int dlt, size_t *off, uint16_t *etype) {
+    *off = 0; *etype = 0;
+    if (dlt == 1) { /* DLT_EN10MB */
+        if (n < 14) return 0;
+        *etype = (uint16_t)((p[12] << 8) | p[13]); *off = 14;
+        for (int i = 0; i < 2 && (*etype == 0x8100 || *etype == 0x88a8 || *etype == 0x9100); i++) {
+            if (n < *off + 4) return 0;
+            *etype = (uint16_t)((p[*off + 2] << 8) | p[*off + 3]); *off += 4;
+        }
+        return 1;
+    }
+    if (dlt == 113) { /* DLT_LINUX_SLL */
+        if (n < 16) return 0;
+        *etype = (uint16_t)((p[14] << 8) | p[15]); *off = 16; return 1;
+    }
+    if (dlt == 12 || dlt == 101) { /* DLT_RAW / raw IP */
+        if (!n) return 0;
+        *off = 0; *etype = (p[0] >> 4) == 4 ? 0x0800 : (p[0] >> 4) == 6 ? 0x86dd : 0;
+        return 1;
+    }
+    if (dlt == 0 || dlt == 108) { /* DLT_NULL / DLT_LOOP */
+        if (n < 4) return 0;
+        *off = 4; *etype = (p[4] >> 4) == 4 ? 0x0800 : (p[4] >> 4) == 6 ? 0x86dd : 0;
+        return 1;
+    }
+    return 0;
+}
+static IpFragEntry *ipfrag_get(uint8_t family, const uint8_t src[16], const uint8_t dst[16],
+                               uint32_t id, uint8_t proto, time_t now) {
+    IpFragEntry *match = NULL, *free_slot = NULL, *oldest = NULL;
+    for (unsigned i = 0; i < IP_REASM_SLOTS; i++) {
+        IpFragEntry *e = &ipfrags[i];
+        if (e->used && now - e->last > 30) {
+            if (!free_slot) free_slot = e;
+            continue;
+        }
+        if (e->used && e->family == family && e->id == id && e->proto == proto &&
+            !memcmp(e->src, src, 16) && !memcmp(e->dst, dst, 16)) {
+            match = e; break;
+        }
+        if (!e->used && !free_slot) free_slot = e;
+        if (e->used && (!oldest || e->last < oldest->last)) oldest = e;
+    }
+    if (match) return match;
+    IpFragEntry *e = free_slot ? free_slot : oldest;
+    if (!e) return NULL;
+    if (e->used) {
+        if (now - e->last > 30) ipfrag_timeouts++;
+        else ipfrag_evictions++;
+    }
+    memset(e, 0, sizeof *e);
+    e->used = 1; e->family = family; e->id = id; e->proto = proto; e->last = now;
+    memcpy(e->src, src, 16); memcpy(e->dst, dst, 16);
+    return e;
+}
+static int ipfrag_add(IpFragEntry *e, uint32_t offset, const uint8_t *data, size_t len,
+                      int more, time_t now) {
+    if (!e || !data || !len || offset > IP_REASM_MAX || len > IP_REASM_MAX - offset ||
+        (more && (len & 7u))) return 0;
+    uint32_t end = offset + (uint32_t)len;
+    if (!more) {
+        if (e->have_last && e->final_len != end) return 0;
+        e->have_last = 1; e->final_len = end;
+    } else if (e->have_last && end >= e->final_len) return 0;
+    for (uint32_t i = offset; i < end; i++) {
+        uint8_t mask = (uint8_t)(1u << (i & 7u));
+        if (e->present[i >> 3] & mask) {
+            ipfrag_overlaps++;
+            return 0;
+        }
+    }
+    memcpy(e->bytes + offset, data, len);
+    for (uint32_t i = offset; i < end; i++)
+        e->present[i >> 3] |= (uint8_t)(1u << (i & 7u));
+    e->received += (uint32_t)len; e->last = now;
+    return 1;
+}
+static int ipfrag_complete(const IpFragEntry *e) {
+    if (!e->have_first || !e->have_last || e->received != e->final_len) return 0;
+    for (uint32_t i = 0; i < e->final_len; i++)
+        if (!(e->present[i >> 3] & (uint8_t)(1u << (i & 7u)))) return 0;
+    return 1;
+}
+/* Return 1 for an ordinary unfragmented frame, 0 for pending/rejected input,
+   and 2 when out contains a fully reconstructed frame. */
+int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now,
+                        uint8_t *out, size_t outcap, size_t *outlen) {
+    size_t l3 = 0; uint16_t et = 0;
+    if (!frame || !out || !outlen || !ip_link_offset(frame, caplen, dlt, &l3, &et)) return 1;
+    *outlen = caplen;
+    if (et == 0x0800) {
+        if (caplen < l3 + 20 || (frame[l3] >> 4) != 4) return 1;
+        const uint8_t *ip = frame + l3;
+        size_t ihl = (size_t)(ip[0] & 15u) * 4u, total = ((size_t)ip[2] << 8) | ip[3];
+        if (ihl < 20 || ihl > 60 || total < ihl || caplen < l3 + total) return 1;
+        uint16_t ff = (uint16_t)((ip[6] << 8) | ip[7]);
+        uint32_t off = (uint32_t)(ff & 0x1fffu) * 8u;
+        int more = (ff & 0x2000u) != 0;
+        if (!off && !more) return 1;
+        if ((ff & 0x8000u) || ((ff & 0x4000u) && (off || more))) { ipfrag_drops++; return 0; }
+        size_t n = total - ihl;
+        if (!n || (more && (n & 7u)) || off > 65535u - ihl || n > 65535u - ihl - off) {
+            ipfrag_drops++; return 0;
+        }
+        uint8_t src[16] = {0}, dst[16] = {0};
+        memcpy(src + 12, ip + 12, 4); memcpy(dst + 12, ip + 16, 4);
+        uint32_t id = ((uint32_t)ip[4] << 8) | ip[5];
+        IpFragEntry *e = ipfrag_get(4, src, dst, id, ip[9], now);
+        if (!e || !ipfrag_add(e, off, ip + ihl, n, more, now)) {
+            if (e) memset(e, 0, sizeof *e);
+            ipfrag_drops++; return 0;
+        }
+        if (!off) {
+            if (l3 + ihl > sizeof e->prefix) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+            memcpy(e->prefix, frame, l3 + ihl); e->prefix_len = l3 + ihl; e->l3off = l3; e->have_first = 1;
+        }
+        if (!ipfrag_complete(e)) return 0;
+        size_t total_out = e->prefix_len + e->final_len;
+        if (total_out > outcap || total_out - l3 > 65535u) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+        memcpy(out, e->prefix, e->prefix_len); memcpy(out + e->prefix_len, e->bytes, e->final_len);
+        uint8_t *h = out + l3;
+        h[2] = (uint8_t)((total_out - l3) >> 8); h[3] = (uint8_t)(total_out - l3);
+        h[6] &= 0x40u; h[7] = 0; h[10] = h[11] = 0;
+        uint16_t sum = ip_checksum(h, (size_t)(h[0] & 15u) * 4u);
+        h[10] = (uint8_t)(sum >> 8); h[11] = (uint8_t)sum;
+        *outlen = total_out; memset(e, 0, sizeof *e); ipfrag_completed++; return 2;
+    }
+    if (et == 0x86dd) {
+        if (caplen < l3 + 40 || (frame[l3] >> 4) != 6) return 1;
+        const uint8_t *ip = frame + l3;
+        size_t declared = 40u + ((size_t)ip[4] << 8) + ip[5];
+        if (declared > caplen - l3) return 1;
+        uint8_t nh = ip[6]; size_t pos = l3 + 40, end = l3 + declared, prev_nh = l3 + 6;
+        for (unsigned count = 0; count < 16; count++) {
+            size_t hlen = 0;
+            if (nh == 44) {
+                if (end - pos < 8) { ipfrag_drops++; return 0; }
+                uint16_t field = (uint16_t)((frame[pos + 2] << 8) | frame[pos + 3]);
+                uint32_t off = (uint32_t)(field & 0xfff8u);
+                int more = (field & 1u) != 0;
+                if (field & 0x0006u) { ipfrag_drops++; return 0; }
+                uint32_t id = ((uint32_t)frame[pos+4] << 24) | ((uint32_t)frame[pos+5] << 16) |
+                              ((uint32_t)frame[pos+6] << 8) | frame[pos+7];
+                uint8_t fnh = frame[pos];
+                size_t n = end - (pos + 8);
+                if (!n || (more && (n & 7u))) { ipfrag_drops++; return 0; }
+                IpFragEntry *e = ipfrag_get(6, ip + 8, ip + 24, id, fnh, now);
+                if (!e || !ipfrag_add(e, off, frame + pos + 8, n, more, now)) {
+                    if (e) memset(e,0,sizeof *e); ipfrag_drops++; return 0;
+                }
+                if (!off) {
+                    size_t prefix = pos;
+                    if (prefix > sizeof e->prefix || prefix < l3 + 40) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+                    memcpy(e->prefix, frame, prefix); e->prefix_len = prefix; e->l3off = l3;
+                    e->next_header_off = prev_nh; e->frag_next = fnh; e->have_first = 1;
+                }
+                if (!ipfrag_complete(e)) return 0;
+                size_t pre = e->prefix_len - (e->l3off + 40);
+                size_t payload = pre + e->final_len;
+                size_t total_out = e->prefix_len + e->final_len;
+                if (payload > 65535u || total_out > outcap || e->next_header_off >= e->prefix_len) {
+                    memset(e,0,sizeof *e); ipfrag_drops++; return 0;
+                }
+                memcpy(out, e->prefix, e->prefix_len); memcpy(out + e->prefix_len, e->bytes, e->final_len);
+                out[e->next_header_off] = e->frag_next;
+                uint8_t *h = out + l3;
+                h[4] = (uint8_t)(payload >> 8); h[5] = (uint8_t)payload;
+                *outlen = total_out; memset(e,0,sizeof *e); ipfrag_completed++; return 2;
+            }
+            if (nh == 0 || nh == 43 || nh == 60 || nh == 135) {
+                if (end - pos < 2) return 1;
+                hlen = ((size_t)frame[pos+1] + 1u) * 8u;
+            } else if (nh == 51) {
+                if (end - pos < 2) return 1;
+                hlen = ((size_t)frame[pos+1] + 2u) * 4u;
+            } else break;
+            if (hlen < 8 || hlen > end - pos) return 1;
+            prev_nh = pos; nh = frame[pos]; pos += hlen;
+        }
+    }
+    return 1;
+}
+void arids_ip_reasm_stats(uint64_t *completed, uint64_t *drops, uint64_t *evictions,
+                          uint64_t *timeouts, uint64_t *overlaps) {
+    if (completed) *completed = ipfrag_completed;
+    if (drops) *drops = ipfrag_drops;
+    if (evictions) *evictions = ipfrag_evictions;
+    if (timeouts) *timeouts = ipfrag_timeouts;
+    if (overlaps) *overlaps = ipfrag_overlaps;
+}
+
+
 /* IPv6 parser with bounded extension-header traversal. */
 int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16], uint8_t *proto, size_t *off,
                      int *nonfirst, uint32_t *fragment_id, uint32_t *fragment_offset,
