@@ -176,12 +176,12 @@ For independent evaluation, use appropriately licensed, labelled datasets such a
 ## Known limitations
 
 - This is an experimental, lightweight IDS, not a replacement for mature platforms such as Suricata or Zeek.
-- IPv4 and IPv6 fragment anomalies are heuristically tracked, including malformed fragment fields and observed overlaps. Full IP fragment reassembly and normalization are not implemented; visibility depends on capture completeness and bounded tracking capacity.
+- IPv4 and IPv6 fragments are reassembled within explicit bounds: at most 64 concurrent datagrams, 65,535 fragmentable bytes per datagram, a 16 KiB saved header prefix, and a 30-second idle expiry. Any overlap is rejected; incomplete, malformed, expired, or evicted datagrams are not passed to transport inspection. This is conservative bounded reassembly, not kernel-equivalent IP normalization; capture loss, unsupported link types, extension-header edge cases, and table pressure can reduce visibility.
 - TCP reconstruction is deliberately bounded (4 KiB stream window and a four-segment out-of-order queue); it is for signature inspection, not full TCP normalization. Ambiguous overlaps, gaps, oversized segments and table pressure can discard stream data.
 - TLS is not decrypted. SNI is only available when visible in the ClientHello; encrypted ClientHello can conceal it.
 - Payload matching is byte-pattern based, not semantic protocol inspection.
 - Brute-force and DNS-tunnelling rules are heuristics. Their thresholds are configurable in `config/packetguard.conf` and must be tuned against each network's authentication and DNS baselines; alerts are not proof of an attack.
-- Host, flow, fragment, ARP, IPv6 identity and stream tracking tables are bounded. Saturation can evict state and reduce visibility. The dashboard summary exposes selected eviction and reassembly-drop counters. PacketGuard remains a single-process sensor, not a distributed or lossless collector.
+- Host, flow, fragment, ARP, IPv6 identity and stream tracking tables are bounded. Saturation can evict state and reduce visibility. The dashboard summary exposes TCP/IP reassembly completions, drops, overlaps, timeouts, queue overflows, and selected table-eviction counters. PacketGuard remains a single-process sensor, not a distributed or lossless collector.
 - Evidence PCAPs and logs can contain sensitive network data. Restrict access to the `logs/` directory and define a retention policy.
 
 ## Project lineage
