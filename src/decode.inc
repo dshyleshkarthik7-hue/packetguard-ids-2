@@ -147,7 +147,8 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
         p->frag = (p->fmf || p->foff) ? 1 : 0;
         p->frag_bad = ((ff & 0x8000u) != 0) ||
                       ((ff & 0x4000u) && (ff & (0x2000u | 0x1fffu))) ||
-                      (p->fmf && (p->flen & 7u));
+                      (p->fmf && (!p->flen || (p->flen & 7u)));
+        if (p->frag_bad) p->frag = 1;
     }
     if (p->foff) {
         p->proto = 0;
