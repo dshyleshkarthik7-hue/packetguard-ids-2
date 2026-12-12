@@ -21,7 +21,7 @@ int arids_ac_match(const uint8_t *data, size_t len);
 void arids_ac_reset(void);
 int arids_ipv6_parse(const uint8_t *packet, size_t captured, uint8_t src[16], uint8_t dst[16], uint8_t *proto,
                      size_t *l4off, int *nonfirst_fragment, uint32_t *fragment_id,
-                     uint32_t *fragment_offset, uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present);
+                     uint32_t *fragment_offset, uint32_t *fragment_length, int *more_fragments, int *fragment_bad, int *fragment_present, uint8_t *fragment_proto);
 typedef struct {
     uint64_t reassembly_evictions, reassembly_drops, overlap_drops, queue_overflows, ipv6_map_evictions;
 } AridsCapacityStats;
