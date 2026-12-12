@@ -199,6 +199,50 @@ int main(void) {
         char txt[64];
         assert(arids_ipv6_text(ids[N - 1], txt, sizeof txt) && !strcmp(txt, "2001:db8::4e1f"));
     }
+
+    /* IPv4: out-of-order fragments reconstruct one complete datagram. */
+    {
+        uint8_t f0[28] = {0x45,0,0,28,0x12,0x34,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x34,0,2,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t outip[128]; size_t outn=0;
+        for (int i=0;i<8;i++) f0[20+i]=(uint8_t)(i+1);
+        for (int i=0;i<8;i++) f1[20+i]=(uint8_t)(i+9);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,100,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,101,outip,sizeof outip,&outn)==2);
+        assert(outn==36 && outip[2]==0 && outip[3]==36);
+        assert((outip[6]&0x3f)==0 && outip[7]==0);
+        for(int i=0;i<16;i++) assert(outip[20+i]==(uint8_t)(i+1));
+        /* IPv4 header checksum is recomputed. */
+        assert(ip_checksum(outip,20)==0);
+    }
+    /* IPv4 overlapping fragments are rejected and never normalized by guessing. */
+    {
+        uint8_t f0[28] = {0x45,0,0,28,0x12,0x35,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t outip[128]; size_t outn=0;
+        memset(f0+20,'A',8); memset(f1+20,'B',8);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,110,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,111,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,112,outip,sizeof outip,&outn)==0);
+    }
+    /* IPv6: remove Fragment Header, repair Payload Length, then expose UDP. */
+    {
+        uint8_t f0[56] = {0x60,0,0,0,0,16,44,64};
+        uint8_t f1[52] = {0x60,0,0,0,0,12,44,64};
+        uint8_t outip[128]; size_t outn=0;
+        f0[8]=0x20; f0[9]=1; f0[23]=1; f0[24]=0x20; f0[25]=1; f0[39]=2;
+        memcpy(f1+8,f0+8,32);
+        f0[40]=17; f0[42]=0; f0[43]=1; f0[47]=7;
+        f1[40]=17; f1[42]=0; f1[43]=8; f1[47]=7;
+        for(int i=0;i<8;i++) f0[48+i]=(uint8_t)(0xa0+i);
+        for(int i=0;i<4;i++) f1[48+i]=(uint8_t)(0xb0+i);
+        assert(arids_ip_reasm_feed(f1,sizeof f1,12,120,outip,sizeof outip,&outn)==0);
+        assert(arids_ip_reasm_feed(f0,sizeof f0,12,121,outip,sizeof outip,&outn)==2);
+        assert(outn==52 && outip[6]==17 && outip[4]==0 && outip[5]==12);
+        for(int i=0;i<8;i++) assert(outip[40+i]==(uint8_t)(0xa0+i));
+        for(int i=0;i<4;i++) assert(outip[48+i]==(uint8_t)(0xb0+i));
+    }
+
     puts("PASS Aho-Corasick, dual-stack CIDR, DNS/HTTP/TLS metadata, IPv6 parser, collision-free IPv6 ids and TCP "
          "overlap handling");
     return 0;
