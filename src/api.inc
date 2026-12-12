@@ -94,6 +94,9 @@ static void api_summary(Buf *b) {
        (unsigned long long)S.evict, (unsigned long long)caps.reassembly_evictions,
        (unsigned long long)caps.reassembly_drops, (unsigned long long)caps.overlap_drops,
        (unsigned long long)caps.queue_overflows, (unsigned long long)caps.ipv6_map_evictions,
+       (unsigned long long)caps.ip_frag_completed, (unsigned long long)caps.ip_frag_drops,
+       (unsigned long long)caps.ip_frag_evictions, (unsigned long long)caps.ip_frag_timeouts,
+       (unsigned long long)caps.ip_frag_overlaps,
        G.window, G.cooldown, G.token[0] ? "true" : "false", (unsigned long long)S.tcp,
        (unsigned long long)S.udp, (unsigned long long)S.icmp, (unsigned long long)S.dns, (unsigned long long)S.http,
        (unsigned long long)S.https, (unsigned long long)S.arp, (unsigned long long)S.other);
