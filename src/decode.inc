@@ -48,10 +48,10 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
     if (et == 0x86dd) {
         uint8_t proto = 0, a6[16], b6[16];
         size_t l4off = 0;
-        int nonfirst = 0, more_fragments = 0, fragment_bad = 0;
+        int nonfirst = 0, more_fragments = 0, fragment_bad = 0, fragment_present = 0;
         uint32_t fragment_id = 0, fragment_offset = 0, fragment_length = 0;
         if (!arids_ipv6_parse(d + off, cap - off, a6, b6, &proto, &l4off, &nonfirst,
-                              &fragment_id, &fragment_offset, &fragment_length, &more_fragments, &fragment_bad))
+                              &fragment_id, &fragment_offset, &fragment_length, &more_fragments, &fragment_bad, &fragment_present))
             return;
         p->kind = K_IP;
         p->family = 6;
@@ -60,7 +60,7 @@ static void decode(const uint8_t *d, uint32_t cap, uint32_t wire, time_t ts, Pkt
         p->src = arids_ipv6_id(a6);
         p->dst = arids_ipv6_id(b6);
         p->proto = nonfirst ? 0 : proto;
-        p->frag = (fragment_id || more_fragments || fragment_offset || fragment_bad) ? 1 : 0;
+        p->frag = (uint8_t)fragment_present;
         p->fid = fragment_id;
         p->foff = fragment_offset;
         p->flen = fragment_length;
