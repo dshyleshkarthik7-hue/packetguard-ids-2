@@ -132,25 +132,37 @@ int arids_appmeta_extract(uint8_t proto, uint16_t sport, uint16_t dport, const u
         return 0;
     memset(m, 0, sizeof *m);
     if (proto == 17 && (sport == 53 || dport == 53) && n >= 17) {
-        if (p[2] & 0x80)
+        /* Parse one complete, uncompressed question only. Do not mistake a
+           response, an empty-question message, or a truncated name for a query. */
+        if ((p[2] & 0x80) || (((size_t)p[4] << 8) | p[5]) != 1)
             return 0;
-        size_t i = 12, o = 0;
+        size_t i = 12, o = 0, wire_name_len = 0;
+        int terminated = 0;
         while (i < n) {
             unsigned l = p[i++];
-            if (!l)
+            if (!l) {
+                terminated = 1;
                 break;
+            }
             if ((l & 0xc0) || l > 63 || l > n - i)
+                return 0; /* compression/reserved label forms are not decoded */
+            if (wire_name_len && wire_name_len + 1 + l > 253)
                 return 0;
-            if (o && o < sizeof m->dns_name - 1)
+            if (o) {
+                if (o >= sizeof m->dns_name - 1)
+                    return 0;
                 m->dns_name[o++] = '.';
+            }
+            if (l > sizeof m->dns_name - 1 - o)
+                return 0;
             for (unsigned k = 0; k < l; k++) {
                 unsigned char c = p[i++];
-                if (o < sizeof m->dns_name - 1)
-                    m->dns_name[o++] = (c >= 33 && c <= 126) ? (char)c : '?';
+                m->dns_name[o++] = (c >= 33 && c <= 126) ? (char)c : '?';
             }
+            wire_name_len += (wire_name_len ? 1 : 0) + l;
         }
-        if (!o || i + 4 > n)
-            return 0;
+        if (!terminated || !o || i + 4 > n)
+            return 0; /* QTYPE and QCLASS must both be present */
         snprintf(m->protocol, sizeof m->protocol, "DNS");
         m->dns_name[o] = 0;
         return 1;
