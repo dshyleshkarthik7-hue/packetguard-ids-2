@@ -26,6 +26,12 @@ typedef struct {
     uint64_t reassembly_evictions, reassembly_drops, overlap_drops, queue_overflows, ipv6_map_evictions;
 } AridsCapacityStats;
 void arids_capacity_stats(AridsCapacityStats *out);
+/* Returns 1 for unfragmented input, 0 while pending/rejected, 2 when out is a
+   complete reconstructed Ethernet/raw/SLL frame. */
+int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now,
+                        uint8_t *out, size_t outcap, size_t *outlen);
+void arids_ip_reasm_stats(uint64_t *completed, uint64_t *drops, uint64_t *evictions,
+                          uint64_t *timeouts, uint64_t *overlaps);
 uint32_t arids_ipv6_id(const uint8_t addr[16]);
 int arids_ipv6_text(uint32_t id, char *out, size_t outlen);
 size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16_t sport, uint16_t dport, uint32_t seq,
