@@ -105,7 +105,7 @@ static void dns_check(Host *h, const Pkt *p) {
         return;
     /* Only inspect well-formed DNS queries, not responses or arbitrary UDP/53 data. */
     const uint8_t *d = p->pl;
-    if ((d[2] & 0x80) || be16(d + 4) == 0)
+    if ((d[2] & 0x80) || be16(d + 4) != 1)
         return;
     const uint8_t *q = d + 12;
     size_t left = p->plen - 12, total = 0, maxl = 0, nn = 0;
@@ -121,6 +121,8 @@ static void dns_check(Host *h, const Pkt *p) {
             return; /* compression/reserved label forms */
         if (total)
             total++;
+        if (total + l > 253)
+            return;
         total += l;
         if (l > maxl)
             maxl = l;
@@ -167,7 +169,7 @@ static void dsyn_check(const Pkt *p) {
 #define FRAG_IVS 8
 typedef struct {
     uint32_t src, dst;
-    uint16_t id;
+    uint32_t id;
     uint8_t proto, used, n, family;
     time_t first;
     uint32_t s[FRAG_IVS], e[FRAG_IVS];
@@ -177,10 +179,27 @@ static void frag_check(Host *h, const Pkt *p) {
     if (!p->frag)
         return;
     uint32_t i = h32(p->src ^ h32(p->dst) ^ p->fid ^ p->fproto ^ (uint32_t)p->family) % FRAG_SLOTS;
-    FragEnt *e = &frg[i];
-    if (!e->used || e->src != p->src || e->dst != p->dst || e->id != p->fid || e->proto != p->fproto ||
-        e->family != p->family ||
-        p->ts - e->first > 30) {
+    FragEnt *e = NULL, *oldest = NULL;
+    for (unsigned k = 0; k < 8; k++) {
+        FragEnt *x = &frg[(i + k) % FRAG_SLOTS];
+        if (x->used && x->src == p->src && x->dst == p->dst && x->id == p->fid &&
+            x->proto == p->fproto && x->family == p->family && p->ts - x->first <= 30) {
+            e = x;
+            break;
+        }
+        if (!x->used || p->ts - x->first > 30) {
+            if (!e) e = x;
+            continue;
+        }
+        if (!oldest || x->first < oldest->first) oldest = x;
+    }
+    if (!e) {
+        e = oldest;
+        if (e) S.evict++;
+    }
+    if (!e) { S.evict++; return; }
+    if (!e->used || e->src != p->src || e->dst != p->dst || e->id != p->fid ||
+        e->proto != p->fproto || e->family != p->family || p->ts - e->first > 30) {
         memset(e, 0, sizeof *e);
         e->used = 1;
         e->src = p->src;
