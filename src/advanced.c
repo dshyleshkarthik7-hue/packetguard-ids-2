@@ -364,7 +364,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
     memcpy(src, p + 8, 16);
     memcpy(dst, p + 24, 16);
     uint8_t nh = p[6];
-    size_t pos = 40, end = 40 + plen;
+    size_t pos = 40, end = 40 + plen, declared_end = 40 + (((size_t)p[4] << 8) | p[5]);
     *nonfirst = *more_fragments = *fragment_bad = *fragment_present = 0;
     *fragment_id = *fragment_offset = *fragment_length = 0;
     int saw_fragment = 0;
@@ -389,7 +389,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
             *more_fragments = (field & 1u) != 0;
             *fragment_id = ((uint32_t)p[pos + 4] << 24) | ((uint32_t)p[pos + 5] << 16) |
                            ((uint32_t)p[pos + 6] << 8) | p[pos + 7];
-            *fragment_length = (uint32_t)(end - (pos + 8));
+            *fragment_length = (uint32_t)(declared_end - (pos + 8));
             nh = p[pos];
             pos += 8;
             if (*fragment_offset) {
@@ -607,16 +607,18 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
     if (delta < 0) {
         size_t overlap = (size_t)(-(int64_t)delta);
         if (overlap >= len) {
-            if (data_seq < r->base || (size_t)(data_seq - r->base) + len > r->len ||
-                memcmp(r->data + (size_t)(data_seq - r->base), data, len)) {
+            int32_t rel = (int32_t)(data_seq - r->base);
+            if (rel < 0 || (size_t)rel + len > r->len ||
+                memcmp(r->data + (size_t)rel, data, len)) {
                 overlap_drops++;
                 memset(r, 0, sizeof *r);
             }
             pthread_mutex_unlock(&rmu);
             return 0;
         }
-        if (data_seq < r->base || (size_t)(data_seq - r->base) + overlap > r->len ||
-            memcmp(r->data + (size_t)(data_seq - r->base), data, overlap)) {
+        int32_t rel = (int32_t)(data_seq - r->base);
+        if (rel < 0 || (size_t)rel + overlap > r->len ||
+            memcmp(r->data + (size_t)rel, data, overlap)) {
             overlap_drops++;
             memset(r, 0, sizeof *r);
             pthread_mutex_unlock(&rmu);
