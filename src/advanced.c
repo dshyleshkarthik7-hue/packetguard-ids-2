@@ -406,7 +406,7 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
         nh = p[pos];
         pos += hlen;
     }
-    if (nh == 0 || nh == 43 || nh == 44 || nh == 51 || nh == 60 || nh == 135)
+    if (!*nonfirst && (nh == 0 || nh == 43 || nh == 44 || nh == 51 || nh == 60 || nh == 135))
         return 0;
     if (saw_fragment && *more_fragments && (*fragment_length == 0 || (*fragment_length & 7u)))
         *fragment_bad = 1;
