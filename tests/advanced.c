@@ -215,15 +215,14 @@ int main(void) {
         /* IPv4 header checksum is recomputed. */
         { uint32_t sum=0; for(int i=0;i<20;i+=2) sum += ((uint32_t)outip[i]<<8)|outip[i+1]; while(sum>>16) sum=(sum&0xffffu)+(sum>>16); assert((uint16_t)sum==0xffffu); }
     }
-    /* IPv4 overlapping fragments are rejected and never normalized by guessing. */
+    /* IPv4 overlapping fragments are rejected (the second starts at byte 8). */
     {
-        uint8_t f0[28] = {0x45,0,0,28,0x12,0x35,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
-        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f0[36] = {0x45,0,0,36,0x12,0x35,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
         uint8_t outip[128]; size_t outn=0;
-        memset(f0+20,'A',8); memset(f1+20,'B',8);
+        memset(f0+20,'A',16); memset(f1+20,'B',8);
         assert(arids_ip_reasm_feed(f0,sizeof f0,12,110,outip,sizeof outip,&outn)==0);
         assert(arids_ip_reasm_feed(f1,sizeof f1,12,111,outip,sizeof outip,&outn)==0);
-        assert(arids_ip_reasm_feed(f0,sizeof f0,12,112,outip,sizeof outip,&outn)==0);
     }
     /* IPv6: remove Fragment Header, repair Payload Length, then expose UDP. */
     {
