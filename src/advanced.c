@@ -579,6 +579,12 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
     int syn = (flags & 0x02u) != 0;
     int rst = (flags & 0x04u) != 0;
     int fin = (flags & 0x01u) != 0;
+    if (rst) {
+        if (r->used && r->sp == sp && r->dp == dp && !memcmp(r->src, src, 16) && !memcmp(r->dst, dst, 16))
+            memset(r, 0, sizeof *r);
+        pthread_mutex_unlock(&rmu);
+        return 0;
+    }
     if (!r->used || now - r->last > 30 || (syn && (!r->syn_seen || r->isn != seq))) {
         memset(r, 0, sizeof *r);
         r->used = 1;
@@ -590,10 +596,6 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
         r->syn_seen = syn;
         r->next = seq + (syn ? 1u : 0u);
         r->base = r->next;
-    } else if (rst) {
-        memset(r, 0, sizeof *r);
-        pthread_mutex_unlock(&rmu);
-        return 0;
     }
     r->last = now;
     if (!len) {
