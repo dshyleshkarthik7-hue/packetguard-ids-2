@@ -99,6 +99,7 @@ static void arp_check(const Pkt *p) {
             return;
         }
     }
+    S.evict++; /* bounded ARP map full: record lost visibility */
 }
 static void dns_check(Host *h, const Pkt *p) {
     if (!rules[R_DNS].en || p->plen < 17)
@@ -149,6 +150,7 @@ static struct {
 static void dsyn_check(const Pkt *p) {
     uint32_t i = h32(p->dst) % 1024;
     if (dsyn[i].ip != p->dst) {
+        if (dsyn[i].ip && p->ts - dsyn[i].first < (time_t)G.window) S.evict++;
         dsyn[i].ip = p->dst;
         dsyn[i].n = 0;
         dsyn[i].first = p->ts;
@@ -376,8 +378,11 @@ static void flow_touch(const Pkt *p) {
         if (!old || f->last < old->last)
             old = f;
     }
-    if (!cand)
+    if (!cand) {
         cand = old;
+        if (cand) S.evict++;
+    }
+    if (!cand) { S.evict++; return; }
     memset(cand, 0, sizeof *cand);
     cand->used = 1;
     cand->a = a;
