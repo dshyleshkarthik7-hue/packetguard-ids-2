@@ -11,8 +11,9 @@ typedef struct {
     const uint8_t *pl;
     uint8_t smac[6];
     uint8_t frag, fproto, fmf;
-    uint16_t fid;
+    uint32_t fid;
     uint32_t foff, flen;
+    uint8_t frag_bad;
 } Pkt;
 
 static Host *host_get(uint32_t ip, time_t ts) {
@@ -167,17 +168,18 @@ static void dsyn_check(const Pkt *p) {
 typedef struct {
     uint32_t src, dst;
     uint16_t id;
-    uint8_t proto, used, n;
+    uint8_t proto, used, n, family;
     time_t first;
     uint32_t s[FRAG_IVS], e[FRAG_IVS];
 } FragEnt;
 static FragEnt frg[FRAG_SLOTS];
 static void frag_check(Host *h, const Pkt *p) {
-    if (p->family != 4 || !p->frag)
+    if (!p->frag)
         return;
-    uint32_t i = h32(p->src ^ h32(p->dst) ^ ((uint32_t)p->fid << 8) ^ p->fproto) % FRAG_SLOTS;
+    uint32_t i = h32(p->src ^ h32(p->dst) ^ p->fid ^ p->fproto ^ (uint32_t)p->family) % FRAG_SLOTS;
     FragEnt *e = &frg[i];
     if (!e->used || e->src != p->src || e->dst != p->dst || e->id != p->fid || e->proto != p->fproto ||
+        e->family != p->family ||
         p->ts - e->first > 30) {
         memset(e, 0, sizeof *e);
         e->used = 1;
@@ -185,10 +187,16 @@ static void frag_check(Host *h, const Pkt *p) {
         e->dst = p->dst;
         e->id = p->fid;
         e->proto = p->fproto;
+        e->family = p->family;
         e->first = p->ts;
     }
     uint32_t start = p->foff, end = p->foff + p->flen;
-    if (end > 65535) {
+    if (p->frag_bad || (p->fmf && (!p->flen || (p->flen & 7u)))) {
+        fire(h, R_FRAG, p->ts, p->src, p->dst, "Malformed IPv%u fragment (id %u, offset %u, length %u)",
+             p->family, p->fid, p->foff, p->flen);
+        return;
+    }
+    if (end < start || end > (p->family == 4 ? 65535u : 65535u)) {
         fire(h, R_FRAG, p->ts, p->src, p->dst, "Fragment reassembles past 65535 bytes (id %u)", p->fid);
         return;
     }
@@ -201,7 +209,7 @@ static void frag_check(Host *h, const Pkt *p) {
         if (start == e->s[k] && end == e->e[k])
             return; /* identical retransmission */
         if (start < e->e[k] && end > e->s[k]) {
-            fire(h, R_FRAG, p->ts, p->src, p->dst, "Overlapping fragments (id %u, bytes %u-%u vs %u-%u)", p->fid, start,
+            fire(h, R_FRAG, p->ts, p->src, p->dst, "Overlapping IPv%u fragments (id %u, bytes %u-%u vs %u-%u)", p->family, p->fid, start,
                  end, e->s[k], e->e[k]);
             return;
         }
