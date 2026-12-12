@@ -353,8 +353,10 @@ int arids_ac_match(const uint8_t *d, size_t n) {
 
 /* IPv6 parser with bounded extension-header traversal. */
 int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16], uint8_t *proto, size_t *off,
-                     int *nonfirst) {
-    if (!p || n < 40 || (p[0] >> 4) != 6)
+                     int *nonfirst, uint32_t *fragment_id, uint32_t *fragment_offset,
+                     uint32_t *fragment_length, int *more_fragments, int *fragment_bad) {
+    if (!p || !src || !dst || !proto || !off || !nonfirst || !fragment_id || !fragment_offset ||
+        !fragment_length || !more_fragments || !fragment_bad || n < 40 || (p[0] >> 4) != 6)
         return 0;
     size_t plen = ((size_t)p[4] << 8) | p[5];
     if (plen > n - 40)
@@ -363,7 +365,9 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
     memcpy(dst, p + 24, 16);
     uint8_t nh = p[6];
     size_t pos = 40, end = 40 + plen;
-    *nonfirst = 0;
+    *nonfirst = *more_fragments = *fragment_bad = 0;
+    *fragment_id = *fragment_offset = *fragment_length = 0;
+    int saw_fragment = 0;
     for (int count = 0; count < 8; count++) {
         size_t hlen = 0;
         if (nh == 0 || nh == 43 || nh == 60 || nh == 135) {
@@ -375,15 +379,22 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
                 return 0;
             hlen = ((size_t)p[pos + 1] + 2) * 4;
         } else if (nh == 44) {
-            if (end - pos < 8)
+            if (saw_fragment || end - pos < 8)
                 return 0;
-            uint16_t frag = (uint16_t)((p[pos + 2] << 8) | p[pos + 3]);
-            if (frag & 0xfff8)
-                *nonfirst = 1;
+            saw_fragment = 1;
+            uint16_t field = (uint16_t)((p[pos + 2] << 8) | p[pos + 3]);
+            *fragment_bad = (field & 0x0006u) != 0;
+            *fragment_offset = (uint32_t)(field & 0xfff8u);
+            *more_fragments = (field & 1u) != 0;
+            *fragment_id = ((uint32_t)p[pos + 4] << 24) | ((uint32_t)p[pos + 5] << 16) |
+                           ((uint32_t)p[pos + 6] << 8) | p[pos + 7];
+            *fragment_length = (uint32_t)(end - (pos + 8));
             nh = p[pos];
             pos += 8;
-            if (*nonfirst)
+            if (*fragment_offset) {
+                *nonfirst = 1;
                 break;
+            }
             continue;
         } else
             break;
@@ -394,6 +405,8 @@ int arids_ipv6_parse(const uint8_t *p, size_t n, uint8_t src[16], uint8_t dst[16
     }
     if (nh == 0 || nh == 43 || nh == 44 || nh == 51 || nh == 60 || nh == 135)
         return 0;
+    if (saw_fragment && *more_fragments && (*fragment_length == 0 || (*fragment_length & 7u)))
+        *fragment_bad = 1;
     *proto = nh;
     *off = pos;
     return 1;
@@ -412,6 +425,7 @@ typedef struct {
 } V6Entry;
 static V6Entry v6map[V6_SLOTS];
 static uint32_t v6counter = 1, v6tick, v6seed;
+static uint64_t v6_evictions;
 static pthread_mutex_t v6mu = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t v6hash(const uint8_t a[16]) {
     uint32_t h = 2166136261u ^ v6seed;
@@ -442,6 +456,8 @@ uint32_t arids_ipv6_id(const uint8_t a[16]) {
             oldest = e;
     }
     V6Entry *e = free_slot ? free_slot : oldest;
+    if (!free_slot && e && e->id)
+        v6_evictions++;
     memcpy(e->addr, a, 16);
     id = 0x80000000u | (v6counter++ & 0x7fffffffu);
     if (!(id & 0x7fffffffu))
@@ -480,7 +496,8 @@ typedef struct {
     int used;
     uint8_t src[16], dst[16];
     uint16_t sp, dp;
-    uint32_t next, base;
+    uint32_t next, base, isn;
+    int syn_seen;
     time_t last;
     uint8_t data[ARIDS_REASM_MAX];
     size_t len;
@@ -488,6 +505,19 @@ typedef struct {
 } Reasm;
 static Reasm rs[ARIDS_REASM_SLOTS];
 static pthread_mutex_t rmu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t reasm_evictions, reasm_drops, overlap_drops, queue_overflows;
+void arids_capacity_stats(AridsCapacityStats *out) {
+    if (!out) return;
+    pthread_mutex_lock(&rmu);
+    out->reassembly_evictions = reasm_evictions;
+    out->reassembly_drops = reasm_drops;
+    out->overlap_drops = overlap_drops;
+    out->queue_overflows = queue_overflows;
+    pthread_mutex_unlock(&rmu);
+    pthread_mutex_lock(&v6mu);
+    out->ipv6_map_evictions = v6_evictions;
+    pthread_mutex_unlock(&v6mu);
+}
 static uint32_t khash(const uint8_t *a, const uint8_t *b, uint16_t sp, uint16_t dp) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < 16; i++) {
@@ -520,10 +550,10 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
     if (!src || !dst || (!data && len) || !out || !cap)
         return 0;
     pthread_mutex_lock(&rmu);
-    uint32_t base = khash(src, dst, sp, dp) % ARIDS_REASM_SLOTS;
-    Reasm *r = NULL, *old = &rs[base];
+    uint32_t hash = khash(src, dst, sp, dp) % ARIDS_REASM_SLOTS;
+    Reasm *r = NULL, *oldest = NULL;
     for (int k = 0; k < 8; k++) {
-        Reasm *x = &rs[(base + (uint32_t)k) % ARIDS_REASM_SLOTS];
+        Reasm *x = &rs[(hash + (uint32_t)k) % ARIDS_REASM_SLOTS];
         if (x->used && x->sp == sp && x->dp == dp && !memcmp(x->src, src, 16) && !memcmp(x->dst, dst, 16)) {
             r = x;
             break;
@@ -532,73 +562,114 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
             r = x;
             break;
         }
-        if (x->last < old->last)
-            old = x;
+        if (!oldest || x->last < oldest->last)
+            oldest = x;
     }
-    if (!r)
-        r = old;
-    if (!r->used || now - r->last > 30 || (flags & 0x02)) {
+    if (!r) {
+        r = oldest;
+        if (r && r->used)
+            reasm_evictions++;
+    }
+    if (!r) {
+        reasm_drops++;
+        pthread_mutex_unlock(&rmu);
+        return 0;
+    }
+    int syn = (flags & 0x02u) != 0;
+    int rst = (flags & 0x04u) != 0;
+    int fin = (flags & 0x01u) != 0;
+    if (!r->used || now - r->last > 30 || (syn && (!r->syn_seen || r->isn != seq))) {
         memset(r, 0, sizeof *r);
         r->used = 1;
         memcpy(r->src, src, 16);
         memcpy(r->dst, dst, 16);
         r->sp = sp;
         r->dp = dp;
-        r->next = seq + ((flags & 0x02) ? 1u : 0u);
+        r->isn = seq;
+        r->syn_seen = syn;
+        r->next = seq + (syn ? 1u : 0u);
         r->base = r->next;
-    }
-    r->last = now;
-    if (!len) {
+    } else if (rst) {
+        memset(r, 0, sizeof *r);
         pthread_mutex_unlock(&rmu);
         return 0;
     }
-    uint32_t data_seq = seq + ((flags & 0x02) ? 1u : 0u);
-    if (data_seq < r->next) {
-        uint32_t overlap = r->next - data_seq;
+    r->last = now;
+    if (!len) {
+        if (fin || rst)
+            memset(r, 0, sizeof *r);
+        pthread_mutex_unlock(&rmu);
+        return 0;
+    }
+    uint32_t data_seq = seq + (syn ? 1u : 0u);
+    int32_t delta = (int32_t)(data_seq - r->next); /* TCP serial arithmetic, valid within 2^31 bytes. */
+    if (delta < 0) {
+        size_t overlap = (size_t)(-(int64_t)delta);
         if (overlap >= len) {
-            if (data_seq >= r->base) {
-                size_t off = (size_t)(data_seq - r->base);
-                if (off + len <= r->len && memcmp(r->data + off, data, len)) {
-                    memset(r, 0, sizeof *r);
-                }
+            if (data_seq < r->base || (size_t)(data_seq - r->base) + len > r->len ||
+                memcmp(r->data + (size_t)(data_seq - r->base), data, len)) {
+                overlap_drops++;
+                memset(r, 0, sizeof *r);
             }
             pthread_mutex_unlock(&rmu);
             return 0;
         }
-        if (data_seq >= r->base) {
-            size_t off = (size_t)(data_seq - r->base);
-            if (off + overlap <= r->len && memcmp(r->data + off, data, overlap)) {
-                memset(r, 0, sizeof *r);
-                pthread_mutex_unlock(&rmu);
-                return 0;
-            }
+        if (data_seq < r->base || (size_t)(data_seq - r->base) + overlap > r->len ||
+            memcmp(r->data + (size_t)(data_seq - r->base), data, overlap)) {
+            overlap_drops++;
+            memset(r, 0, sizeof *r);
+            pthread_mutex_unlock(&rmu);
+            return 0;
         }
         data += overlap;
         len -= overlap;
         data_seq = r->next;
+        delta = 0;
     }
-    if (data_seq > r->next) {
-        if (len <= 1500)
-            for (int k = 0; k < 4; k++) {
-                PendingSeg *q = &r->pending[k];
-                if (q->used && q->seq == data_seq) {
-                    if (q->len != len || memcmp(q->data, data, len))
-                        memset(r, 0, sizeof *r);
+    if (delta > 0) {
+        if (len > sizeof r->pending[0].data) {
+            reasm_drops++;
+            pthread_mutex_unlock(&rmu);
+            return 0;
+        }
+        for (int k = 0; k < 4; k++) {
+            PendingSeg *q = &r->pending[k];
+            if (q->used && q->seq == data_seq) {
+                if (q->len != len || memcmp(q->data, data, len)) {
+                    overlap_drops++;
+                    memset(r, 0, sizeof *r);
+                }
+                pthread_mutex_unlock(&rmu);
+                return 0;
+            }
+            if (q->used) {
+                int32_t qdelta = (int32_t)(data_seq - q->seq);
+                if ((qdelta >= 0 && (uint32_t)qdelta < q->len) ||
+                    (qdelta < 0 && (uint32_t)(-(int64_t)qdelta) < len)) {
+                    overlap_drops++;
+                    memset(r, 0, sizeof *r);
                     pthread_mutex_unlock(&rmu);
                     return 0;
                 }
-                if (!q->used) {
-                    q->used = 1;
-                    q->seq = data_seq;
-                    q->len = (uint16_t)len;
-                    memcpy(q->data, data, len);
-                    break;
-                }
             }
+        }
+        for (int k = 0; k < 4; k++)
+            if (!r->pending[k].used) {
+                PendingSeg *q = &r->pending[k];
+                q->used = 1;
+                q->seq = data_seq;
+                q->len = (uint16_t)len;
+                memcpy(q->data, data, len);
+                pthread_mutex_unlock(&rmu);
+                return 0;
+            }
+        queue_overflows++;
+        memset(r, 0, sizeof *r);
         pthread_mutex_unlock(&rmu);
         return 0;
     }
     if (!stream_append(r, data, len)) {
+        reasm_drops++;
         pthread_mutex_unlock(&rmu);
         return 0;
     }
@@ -608,7 +679,10 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
         for (int k = 0; k < 4; k++)
             if (r->pending[k].used && r->pending[k].seq == r->next) {
                 size_t z = r->pending[k].len;
-                if (stream_append(r, r->pending[k].data, z))
+                if (!stream_append(r, r->pending[k].data, z)) {
+                    reasm_drops++;
+                    memset(r, 0, sizeof *r);
+                } else
                     r->next += (uint32_t)z;
                 r->pending[k].used = 0;
                 found = 1;
@@ -620,6 +694,8 @@ size_t arids_tcp_reasm_feed(const uint8_t src[16], const uint8_t dst[16], uint16
     size_t emit = r->len < cap ? r->len : cap;
     if (emit)
         memcpy(out, r->data, emit);
+    if (fin)
+        memset(r, 0, sizeof *r);
     pthread_mutex_unlock(&rmu);
     return emit;
 }
