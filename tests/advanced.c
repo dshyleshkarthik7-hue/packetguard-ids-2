@@ -102,17 +102,32 @@ int main(void) {
     ip[39] = 2;
     unsigned char a[16], b[16], proto = 0;
     size_t off = 0;
-    int nf = 0;
-    assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf));
-    assert(proto == 6 && off == 40 && !nf);
+    int nf = 0, more = 0, frag_bad = 0, frag_present = 0;
+    uint32_t frag_id = 0, frag_off = 0, frag_len = 0;
+    assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+    assert(proto == 6 && off == 40 && !nf && !frag_present);
     unsigned char frag[48] = {0x60, 0, 0, 0, 0, 8, 44, 64};
     memcpy(frag + 8, ip + 8, 32);
     frag[40] = 6;
     frag[42] = 0;
     frag[43] = 8;
-    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf));
-    assert(proto == 6 && off == 48 && nf);
-    assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf));
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+    assert(proto == 6 && off == 48 && nf && frag_present && frag_off == 8);
+    /* Reserved fragment-header bits are surfaced as an anomaly. */
+    frag[43] = 2;
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+    assert(frag_bad);
+    assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf,
+                             &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+    /* Atomic fragments (offset=0, M=0) still have a fragment header. */
+    frag[43] = 0;
+    frag[5] = 8;
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+    assert(frag_present && !nf && !more);
     unsigned char s[16] = {0}, d[16] = {0}, out[64];
     const unsigned char x[] = "union ", y[] = "select";
     assert(arids_tcp_reasm_feed(s, d, 1234, 80, 100, 0x02, NULL, 0, 1, out, sizeof out) == 0);
