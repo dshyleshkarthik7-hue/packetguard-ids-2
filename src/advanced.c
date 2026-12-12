@@ -491,7 +491,7 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
         if ((ff & 0x8000u) || ((ff & 0x4000u) && (off || more))) { __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
         size_t n = total - ihl;
         if (!n || (more && (n & 7u)) || off > 65535u - ihl || n > 65535u - ihl - off) {
-            ipfrag_drops++; return 0;
+            __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0;
         }
         uint8_t src[16] = {0}, dst[16] = {0};
         memcpy(src + 12, ip + 12, 4); memcpy(dst + 12, ip + 16, 4);
@@ -499,15 +499,15 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
         IpFragEntry *e = ipfrag_get(4, src, dst, id, ip[9], now);
         if (!e || !ipfrag_add(e, off, ip + ihl, n, more, now)) {
             if (e) memset(e, 0, sizeof *e);
-            ipfrag_drops++; return 0;
+            __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0;
         }
         if (!off) {
-            if (l3 + ihl > sizeof e->prefix) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+            if (l3 + ihl > sizeof e->prefix) { memset(e,0,sizeof *e); __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
             memcpy(e->prefix, frame, l3 + ihl); e->prefix_len = l3 + ihl; e->l3off = l3; e->have_first = 1;
         }
         if (!ipfrag_complete(e)) return 0;
         size_t total_out = e->prefix_len + e->final_len;
-        if (total_out > outcap || total_out - l3 > 65535u) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+        if (total_out > outcap || total_out - l3 > 65535u) { memset(e,0,sizeof *e); __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
         memcpy(out, e->prefix, e->prefix_len); memcpy(out + e->prefix_len, e->bytes, e->final_len);
         uint8_t *h = out + l3;
         h[2] = (uint8_t)((total_out - l3) >> 8); h[3] = (uint8_t)(total_out - l3);
@@ -525,23 +525,25 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
         for (unsigned count = 0; count < 16; count++) {
             size_t hlen = 0;
             if (nh == 44) {
-                if (end - pos < 8) { ipfrag_drops++; return 0; }
+                if (end - pos < 8) { __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
                 uint16_t field = (uint16_t)((frame[pos + 2] << 8) | frame[pos + 3]);
                 uint32_t off = (uint32_t)(field & 0xfff8u);
                 int more = (field & 1u) != 0;
-                if (field & 0x0006u) { ipfrag_drops++; return 0; }
+                if (field & 0x0006u) { __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
                 uint32_t id = ((uint32_t)frame[pos+4] << 24) | ((uint32_t)frame[pos+5] << 16) |
                               ((uint32_t)frame[pos+6] << 8) | frame[pos+7];
                 uint8_t fnh = frame[pos];
                 size_t n = end - (pos + 8);
-                if (!n || (more && (n & 7u))) { ipfrag_drops++; return 0; }
+                if (!n || (more && (n & 7u))) { __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
                 IpFragEntry *e = ipfrag_get(6, ip + 8, ip + 24, id, fnh, now);
                 if (!e || !ipfrag_add(e, off, frame + pos + 8, n, more, now)) {
-                    if (e) memset(e,0,sizeof *e); ipfrag_drops++; return 0;
+                    if (e) memset(e, 0, sizeof *e);
+                    __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED);
+                    return 0;
                 }
                 if (!off) {
                     size_t prefix = pos;
-                    if (prefix > sizeof e->prefix || prefix < l3 + 40) { memset(e,0,sizeof *e); ipfrag_drops++; return 0; }
+                    if (prefix > sizeof e->prefix || prefix < l3 + 40) { memset(e,0,sizeof *e); __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0; }
                     memcpy(e->prefix, frame, prefix); e->prefix_len = prefix; e->l3off = l3;
                     e->next_header_off = prev_nh; e->frag_next = fnh; e->have_first = 1;
                 }
@@ -550,13 +552,13 @@ int arids_ip_reasm_feed(const uint8_t *frame, size_t caplen, int dlt, time_t now
                 size_t payload = pre + e->final_len;
                 size_t total_out = e->prefix_len + e->final_len;
                 if (payload > 65535u || total_out > outcap || e->next_header_off >= e->prefix_len) {
-                    memset(e,0,sizeof *e); ipfrag_drops++; return 0;
+                    memset(e,0,sizeof *e); __atomic_add_fetch(&ipfrag_drops, 1, __ATOMIC_RELAXED); return 0;
                 }
                 memcpy(out, e->prefix, e->prefix_len); memcpy(out + e->prefix_len, e->bytes, e->final_len);
                 out[e->next_header_off] = e->frag_next;
                 uint8_t *h = out + l3;
                 h[4] = (uint8_t)(payload >> 8); h[5] = (uint8_t)payload;
-                *outlen = total_out; memset(e,0,sizeof *e); ipfrag_completed++; return 2;
+                *outlen = total_out; memset(e,0,sizeof *e); __atomic_add_fetch(&ipfrag_completed, 1, __ATOMIC_RELAXED); return 2;
             }
             if (nh == 0 || nh == 43 || nh == 60 || nh == 135) {
                 if (end - pos < 2) return 1;
