@@ -27,6 +27,21 @@ int main(void) {
                                  'e',  'x',  'a',  'm',  'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1,   0,   1};
     assert(arids_appmeta_extract(17, 53000, 53, dns, sizeof dns, &meta));
     assert(!strcmp(meta.protocol, "DNS") && !strcmp(meta.dns_name, "www.example.com"));
+    /* DNS responses, zero/multiple questions, and truncated names must not
+       be reported as successfully extracted query metadata. */
+    {
+        unsigned char bad_dns[sizeof dns];
+        memcpy(bad_dns, dns, sizeof dns);
+        bad_dns[2] = 0x81; /* QR=response */
+        assert(!arids_appmeta_extract(17, 53000, 53, bad_dns, sizeof bad_dns, &meta));
+        memcpy(bad_dns, dns, sizeof dns);
+        bad_dns[5] = 0; /* QDCOUNT=0 */
+        assert(!arids_appmeta_extract(17, 53000, 53, bad_dns, sizeof bad_dns, &meta));
+        memcpy(bad_dns, dns, sizeof dns);
+        bad_dns[5] = 2; /* QDCOUNT=2, parser intentionally supports one question */
+        assert(!arids_appmeta_extract(17, 53000, 53, bad_dns, sizeof bad_dns, &meta));
+        assert(!arids_appmeta_extract(17, 53000, 53, dns, 20, &meta)); /* truncated label */
+    }
     unsigned char tls[160];
     size_t tn = 0;
     tls[tn++] = 22;
