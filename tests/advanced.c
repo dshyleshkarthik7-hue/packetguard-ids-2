@@ -114,20 +114,20 @@ int main(void) {
     frag[42] = 0;
     frag[43] = 8;
     assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
-                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
     assert(proto == 6 && off == 48 && nf && frag_present && frag_off == 8);
     /* Reserved fragment-header bits are surfaced as an anomaly. */
     frag[43] = 2;
     assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
-                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
     assert(frag_bad);
     assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf,
-                             &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+                             &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
     /* Atomic fragments (offset=0, M=0) still have a fragment header. */
     frag[43] = 0;
     frag[5] = 8;
     assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf,
-                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present));
+                            &frag_id, &frag_off, &frag_len, &more, &frag_bad, &frag_present, &frag_proto));
     assert(frag_present && !nf && !more);
     /* Extension headers after Fragment Header must retain one fragment key. */
     unsigned char extfrag[64] = {0x60, 0, 0, 0, 0, 24, 44, 64};
