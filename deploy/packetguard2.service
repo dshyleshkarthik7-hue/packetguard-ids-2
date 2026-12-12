@@ -1,0 +1,37 @@
+[Unit]
+Description=PacketGuard IDS 2 network intrusion detection sensor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=packetguard
+Group=packetguard
+WorkingDirectory=/opt/packetguard2
+EnvironmentFile=-/etc/packetguard2.env
+ExecStart=/opt/packetguard2/packetguard2 -i eth0 -q -d /opt/packetguard2
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+UMask=0027
+
+# Passive capture requires raw-socket access; NET_ADMIN is intentionally omitted.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_PACKET AF_NETLINK
+SystemCallArchitectures=native
+ReadWritePaths=/opt/packetguard2/logs /opt/packetguard2/config
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+.git
+build
+packetguard2
+tests/gen_pcap
+logs/*
+!logs/.gitkeep
+.env

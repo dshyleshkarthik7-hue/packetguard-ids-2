@@ -1,0 +1,20 @@
+services:
+  packetguard2:
+    build: .
+    image: packetguard2:5.0.0
+    container_name: packetguard2
+    restart: unless-stopped
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=16m"
+    volumes:
+      - ./logs:/opt/packetguard2/logs
+      - ./config:/opt/packetguard2/config
+    environment:
+      PACKETGUARD_TOKEN: ${PACKETGUARD_TOKEN:?Set PACKETGUARD_TOKEN in .env}
+    command: ["-i", "eth0", "-b", "0.0.0.0"]
+    security_opt:
+      - no-new-privileges:true

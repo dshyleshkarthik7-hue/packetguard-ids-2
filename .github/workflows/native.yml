@@ -1,0 +1,28 @@
+name: Native build and verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential libpcap-dev python3
+      - name: Build with warnings as errors
+        run: make clean && make CFLAGS='-std=gnu11 -O2 -Wall -Wextra -Wpedantic -Wformat=2 -Werror -Wno-format-nonliteral -Wno-misleading-indentation -fstack-protector-strong -D_FORTIFY_SOURCE=2'
+      - name: Run regression and security suite
+        run: make test
+      - name: Run sanitizer suite
+        run: make test-sanitize
+      - name: Verify architecture
+        run: uname -a && file ./packetguard2 && ldd ./packetguard2
+      - name: Synthetic labelled evaluation
+        run: make eval

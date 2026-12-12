@@ -1,0 +1,149 @@
+#include "../src/advanced.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <arpa/inet.h>
+int main(void) {
+    arids_bl_reset();
+    assert(arids_bl_add("192.0.2.0/24"));
+    assert(arids_bl_add("2001:db8:1234::/48"));
+    assert(arids_bl_add("2001:db8:ffff::1"));
+    assert(!arids_bl_add("2001:db8::/129"));
+    unsigned char v4[16] = {0}, v6[16] = {0};
+    assert(inet_pton(AF_INET, "192.0.2.99", v4 + 12) == 1);
+    assert(arids_bl_match(v4, 4));
+    assert(inet_pton(AF_INET, "192.0.3.1", v4 + 12) == 1);
+    assert(!arids_bl_match(v4, 4));
+    assert(inet_pton(AF_INET6, "2001:db8:1234:abcd::9", v6) == 1);
+    assert(arids_bl_match(v6, 6));
+    assert(inet_pton(AF_INET6, "2001:db8:9999::1", v6) == 1);
+    assert(!arids_bl_match(v6, 6));
+    AridsMeta meta;
+    const unsigned char http[] = "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n";
+    assert(arids_appmeta_extract(6, 50000, 80, http, sizeof http - 1, &meta));
+    assert(!strcmp(meta.protocol, "HTTP") && !strcmp(meta.method, "GET") && !strcmp(meta.path, "/health") &&
+           !strcmp(meta.host, "example.test"));
+    const unsigned char dns[] = {0x12, 0x34, 0x01, 0x00, 0,   1,   0,   0, 0,   0,   0,   0, 3, 'w', 'w', 'w', 7,
+                                 'e',  'x',  'a',  'm',  'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1,   0,   1};
+    assert(arids_appmeta_extract(17, 53000, 53, dns, sizeof dns, &meta));
+    assert(!strcmp(meta.protocol, "DNS") && !strcmp(meta.dns_name, "www.example.com"));
+    unsigned char tls[160];
+    size_t tn = 0;
+    tls[tn++] = 22;
+    tls[tn++] = 3;
+    tls[tn++] = 3;
+    size_t rec_len = tn;
+    tn += 2;
+    tls[tn++] = 1;
+    size_t hs_len = tn;
+    tn += 3;
+    tls[tn++] = 3;
+    tls[tn++] = 3;
+    memset(tls + tn, 0, 32);
+    tn += 32;
+    tls[tn++] = 0;
+    tls[tn++] = 0;
+    tls[tn++] = 2;
+    tls[tn++] = 0x13;
+    tls[tn++] = 1;
+    tls[tn++] = 1;
+    tls[tn++] = 0;
+    tls[tn++] = 0;
+    tls[tn++] = 20;
+    tls[tn++] = 0;
+    tls[tn++] = 0;
+    tls[tn++] = 0;
+    tls[tn++] = 16;
+    tls[tn++] = 0;
+    tls[tn++] = 14;
+    tls[tn++] = 0;
+    tls[tn++] = 0;
+    tls[tn++] = 11;
+    memcpy(tls + tn, "example.com", 11);
+    tn += 11;
+    size_t hlen = tn - hs_len - 4;
+    tls[hs_len] = (unsigned char)(hlen >> 16);
+    tls[hs_len + 1] = (unsigned char)(hlen >> 8);
+    tls[hs_len + 2] = (unsigned char)hlen;
+    size_t rlen = tn - 5;
+    tls[rec_len] = (unsigned char)(rlen >> 8);
+    tls[rec_len + 1] = (unsigned char)rlen;
+    assert(arids_appmeta_extract(6, 50001, 443, tls, tn, &meta));
+    assert(!strcmp(meta.protocol, "TLS") && !strcmp(meta.sni, "example.com"));
+    const char *pats[] = {"union select", "<script", "powershell -enc"};
+    assert(arids_ac_build(pats, 3) == 0);
+    assert(arids_ac_match((const unsigned char *)"xx UNION SELECT name", 20));
+    assert(!arids_ac_match((const unsigned char *)"ordinary web request", 21));
+    unsigned char ip[40] = {0x60, 0, 0, 0, 0, 0, 6, 64};
+    ip[8] = 0x20;
+    ip[9] = 1;
+    ip[10] = 0x0d;
+    ip[11] = 0xb8;
+    ip[23] = 1;
+    ip[24] = 0x20;
+    ip[25] = 1;
+    ip[26] = 0x0d;
+    ip[27] = 0xb8;
+    ip[39] = 2;
+    unsigned char a[16], b[16], proto = 0;
+    size_t off = 0;
+    int nf = 0;
+    assert(arids_ipv6_parse(ip, sizeof ip, a, b, &proto, &off, &nf));
+    assert(proto == 6 && off == 40 && !nf);
+    unsigned char frag[48] = {0x60, 0, 0, 0, 0, 8, 44, 64};
+    memcpy(frag + 8, ip + 8, 32);
+    frag[40] = 6;
+    frag[42] = 0;
+    frag[43] = 8;
+    assert(arids_ipv6_parse(frag, sizeof frag, a, b, &proto, &off, &nf));
+    assert(proto == 6 && off == 48 && nf);
+    assert(!arids_ipv6_parse(frag, 43, a, b, &proto, &off, &nf));
+    unsigned char s[16] = {0}, d[16] = {0}, out[64];
+    const unsigned char x[] = "union ", y[] = "select";
+    assert(arids_tcp_reasm_feed(s, d, 1234, 80, 100, 0x02, NULL, 0, 1, out, sizeof out) == 0);
+    assert(arids_tcp_reasm_feed(s, d, 1234, 80, 101, 0x10, x, sizeof x - 1, 2, out, sizeof out) == sizeof x - 1);
+    assert(arids_tcp_reasm_feed(s, d, 1234, 80, 107, 0x18, y, sizeof y - 1, 3, out, sizeof out) ==
+           sizeof x + sizeof y - 2);
+    assert(arids_ac_match(out, sizeof x + sizeof y - 2)); /* signature spans TCP segments */
+    unsigned char s2[16] = {1}, d2[16] = {2};
+    assert(arids_tcp_reasm_feed(s2, d2, 2222, 80, 500, 0x02, NULL, 0, 10, out, sizeof out) == 0);
+    assert(arids_tcp_reasm_feed(s2, d2, 2222, 80, 506, 0x18, (const unsigned char *)"world", 5, 11, out, sizeof out) ==
+           0); /* held behind gap */
+    assert(arids_tcp_reasm_feed(s2, d2, 2222, 80, 501, 0x18, (const unsigned char *)"hello", 5, 12, out, sizeof out) ==
+           10);
+    assert(!memcmp(out, "helloworld", 10));
+    unsigned char s3[16] = {3}, d3[16] = {4};
+    assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1000, 0x02, NULL, 0, 20, out, sizeof out) == 0);
+    assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1001, 0x18, (const unsigned char *)"abcdef", 6, 21, out,
+                                sizeof out) == 6);
+    assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1004, 0x18, (const unsigned char *)"defghi", 6, 22, out,
+                                sizeof out) == 9);
+    assert(!memcmp(out, "abcdefghi", 9)); /* matching partial retransmission overlap */
+    assert(arids_tcp_reasm_feed(s3, d3, 3333, 80, 1004, 0x18, (const unsigned char *)"XXXghi", 6, 23, out,
+                                sizeof out) == 0); /* conflicting overlap rejected */
+    /* IPv6 identity must be collision-free even for adversarially similar addresses. */
+    {
+        enum { N = 20000 };
+        static uint32_t ids[N];
+        for (int i = 0; i < N; i++) {
+            uint8_t a[16] = {0x20, 0x01, 0x0d, 0xb8};
+            a[12] = (uint8_t)(i >> 24);
+            a[13] = (uint8_t)(i >> 16);
+            a[14] = (uint8_t)(i >> 8);
+            a[15] = (uint8_t)i;
+            ids[i] = arids_ipv6_id(a);
+            assert(ids[i] & 0x80000000u);
+        }
+        for (int i = 1; i < N; i++)
+            assert(ids[i] != ids[i - 1] && ids[i] > ids[i - 1]); /* strictly increasing, never reused */
+        uint8_t last[16] = {0x20, 0x01, 0x0d, 0xb8};
+        last[14] = (uint8_t)((N - 1) >> 8);
+        last[15] = (uint8_t)(N - 1);
+        assert(arids_ipv6_id(last) == ids[N - 1]); /* stable for a live address */
+        char txt[64];
+        assert(arids_ipv6_text(ids[N - 1], txt, sizeof txt) && !strcmp(txt, "2001:db8::4e1f"));
+    }
+    puts("PASS Aho-Corasick, dual-stack CIDR, DNS/HTTP/TLS metadata, IPv6 parser, collision-free IPv6 ids and TCP "
+         "overlap handling");
+    return 0;
+}

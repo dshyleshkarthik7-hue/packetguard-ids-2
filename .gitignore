@@ -1,0 +1,6 @@
+packetguard2
+build/
+demo-data/
+tests/gen_pcap
+logs/*
+!logs/.gitkeep

@@ -1,0 +1,13 @@
+# Case-insensitive payload signatures (client -> server, unencrypted traffic only)
+cmd.exe
+/etc/passwd
+/etc/shadow
+union select
+<script
+../../
+powershell -enc
+/bin/sh
+xp_cmdshell
+sqlmap
+nikto
+wget http

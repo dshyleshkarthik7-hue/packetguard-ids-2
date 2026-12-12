@@ -1,0 +1,4 @@
+# One IPv4 address or CIDR per line. Example entries use documentation ranges (RFC 5737);
+# replace with your own threat-intel feed. Reload: kill -HUP <pid>
+185.220.101.1
+198.51.100.0/24
