@@ -218,7 +218,7 @@ int main(void) {
     /* IPv4 overlapping fragments are rejected and never normalized by guessing. */
     {
         uint8_t f0[28] = {0x45,0,0,28,0x12,0x35,0x20,0,64,17,0,0,192,0,2,1,192,0,2,2};
-        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,1,64,17,0,0,192,0,2,1,192,0,2,2};
+        uint8_t f1[28] = {0x45,0,0,28,0x12,0x35,0,0,64,17,0,0,192,0,2,1,192,0,2,2};
         uint8_t outip[128]; size_t outn=0;
         memset(f0+20,'A',8); memset(f1+20,'B',8);
         assert(arids_ip_reasm_feed(f0,sizeof f0,12,110,outip,sizeof outip,&outn)==0);
